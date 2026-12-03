@@ -1,0 +1,121 @@
+#pragma once
+
+#include <d3d11_1.h>
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+
+#include <cstdint>
+#include <string>
+
+#include "pipeline/Frames.h"
+
+namespace pv {
+
+enum class ScaleMode { KeepAspect, Stretch };
+
+// Direct3D 11 renderer built for the lowest possible latency:
+//  - flip-model swap chain (FLIP_DISCARD), 2 buffers, max frame latency 1,
+//  - ALLOW_TEARING + Present(0) when vsync is off: the frame hits the screen now,
+//  - frame latency waitable object so the CPU never queues work ahead of the GPU,
+//  - YUV → RGB conversion in a pixel shader (no CPU color conversion at all).
+class Renderer {
+public:
+    Renderer() = default;
+    ~Renderer() { Shutdown(); }
+    Renderer(const Renderer&) = delete;
+    Renderer& operator=(const Renderer&) = delete;
+
+    HRESULT Init(HWND hwnd);
+    void Shutdown();
+
+    ID3D11Device* Device() const { return device_.Get(); }
+    ID3D11DeviceContext* Context() const { return context_.Get(); }
+    bool TearingSupported() const { return tearingSupported_; }
+    bool UsingWarp() const { return usingWarp_; }
+    std::string AdapterName() const { return adapterName_; }
+
+    // Blocks until DXGI can accept a new frame without queuing (normally returns at once).
+    void WaitForFrameSlot(DWORD timeoutMs);
+
+    HRESULT Resize(uint32_t width, uint32_t height);
+
+    // Upload + convert to the internal RGBA frame. Returns false if the frame was unusable.
+    bool SubmitRaw(const RawFrame& frame);
+    bool SubmitYuv(const YuvFrame& frame);
+    void DropFrame() { hasFrame_ = false; }
+    bool HasFrame() const { return hasFrame_; }
+    uint32_t FrameWidth() const { return frameW_; }
+    uint32_t FrameHeight() const { return frameH_; }
+
+    // Frame order: BeginFrame → (Submit*) → DrawVideo → UI → EndFrame → Present.
+    void BeginGpuTimer(uint64_t seq);
+    void BeginFrame(bool videoVisible);
+    void DrawVideo(ScaleMode mode);
+    void EndFrame();
+    HRESULT Present(bool vsync);
+
+    // Oldest finished GPU timing, if any (non-blocking).
+    bool PollGpuTime(uint64_t& seq, float& ms);
+
+    static bool IsDeviceLost(HRESULT hr)
+    {
+        return hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR;
+    }
+
+private:
+    struct DynTex {
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+        uint32_t w = 0, h = 0;
+        DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
+    };
+
+    HRESULT CreateDevice();
+    HRESULT CreateSwapChain(HWND hwnd);
+    HRESULT CreateBackbufferView();
+    HRESULT CreatePipelineObjects();
+    bool EnsureDynamic(DynTex& t, DXGI_FORMAT fmt, uint32_t w, uint32_t h);
+    bool EnsureFrameTarget(uint32_t w, uint32_t h);
+    bool UploadPlane(DynTex& t, const uint8_t* src, int64_t srcPitch, uint32_t rowBytes, uint32_t rows);
+    void SetColorParams(bool bt709, bool fullRange, uint32_t w, uint32_t h);
+    void Convert(ID3D11PixelShader* ps, ID3D11ShaderResourceView* const* srvs, UINT count);
+
+    Microsoft::WRL::ComPtr<ID3D11Device> device_;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
+    Microsoft::WRL::ComPtr<IDXGIFactory2> factory_;
+    Microsoft::WRL::ComPtr<IDXGISwapChain2> swapChain_;
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> backbufferRtv_;
+    HANDLE waitable_ = nullptr;
+    UINT swapFlags_ = 0;
+    bool tearingSupported_ = false;
+    bool usingWarp_ = false;
+    std::string adapterName_;
+    uint32_t backW_ = 0, backH_ = 0;
+
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> vsFullscreen_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> psYuy2_, psNv12_, psPlanar_, psBlit_;
+    Microsoft::WRL::ComPtr<ID3D11SamplerState> linearClamp_;
+    Microsoft::WRL::ComPtr<ID3D11RasterizerState> rasterizer_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> colorCb_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> neutralChroma_; // 1x1 = 128, for grayscale JPEG
+
+    DynTex yuy2_, lumaY_, chromaUV_, planeCb_, planeCr_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> frameTex_;
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> frameRtv_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> frameSrv_;
+    uint32_t frameW_ = 0, frameH_ = 0;
+    bool hasFrame_ = false;
+
+    struct GpuTimer {
+        Microsoft::WRL::ComPtr<ID3D11Query> disjoint, begin, end;
+        uint64_t seq = 0;
+        bool pending = false;
+        bool open = false;
+    };
+    static constexpr int kTimers = 6;
+    GpuTimer timers_[kTimers];
+    int timerWrite_ = 0;
+    int timerRead_ = 0;
+};
+
+} // namespace pv

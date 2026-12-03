@@ -1,0 +1,119 @@
+#include "app/CommandLine.h"
+
+#include <shellapi.h>
+
+#include <cstdio>
+#include <cwchar>
+#include <regex>
+
+#include "util/Strings.h"
+
+namespace pv {
+namespace {
+
+bool ParseMode(const std::wstring& s, ModeRequest& out)
+{
+    // 1920x1080@60  |  1920x1080@59.94:mjpeg  |  @60  |  :yuy2
+    static const std::wregex re(LR"(^(?:(\d+)x(\d+))?(?:@([\d.]+))?(?::(\w+))?$)", std::regex::icase);
+    std::wsmatch m;
+    if (!std::regex_match(s, m, re)) return false;
+    if (m[1].matched) {
+        out.width = static_cast<uint32_t>(std::stoul(m[1].str()));
+        out.height = static_cast<uint32_t>(std::stoul(m[2].str()));
+    }
+    if (m[3].matched) out.fps = std::stod(m[3].str());
+    if (m[4].matched) {
+        const std::wstring f = ToLower(m[4].str());
+        if (f == L"nv12") out.format = PixelFormat::NV12;
+        else if (f == L"yuy2") out.format = PixelFormat::YUY2;
+        else if (f == L"mjpeg" || f == L"mjpg") out.format = PixelFormat::MJPEG;
+        else return false;
+    }
+    return true;
+}
+
+} // namespace
+
+AppOptions ParseCommandLine()
+{
+    AppOptions o;
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) return o;
+
+    for (int i = 1; i < argc; ++i) {
+        const std::wstring a = ToLower(argv[i]);
+        auto next = [&]() -> std::wstring {
+            if (i + 1 < argc) return argv[++i];
+            o.error = "Valeur manquante après " + Utf8(argv[i]);
+            return {};
+        };
+        if (a == L"--list-modes") o.listModes = true;
+        else if (a == L"--help" || a == L"-h" || a == L"/?") o.showHelp = true;
+        else if (a == L"--vsync") o.vsync = true;
+        else if (a == L"--fullscreen") o.fullscreen = true;
+        else if (a == L"--stats") o.showStats = true;
+        else if (a == L"--device") o.pipeline.deviceMatch = next();
+        else if (a == L"--mode") {
+            ModeRequest req;
+            const std::wstring v = next();
+            if (!ParseMode(v, req)) o.error = "Mode invalide: " + Utf8(v) + " (exemple: 1920x1080@60:mjpeg)";
+            else o.pipeline.mode = req;
+        } else if (a == L"--mjpeg-decoder") {
+            const std::wstring v = ToLower(next());
+            if (v == L"mf") o.pipeline.decodeMjpegWithMediaFoundation = true;
+            else if (v != L"turbo") o.error = "Décodeur inconnu: " + Utf8(v) + " (turbo ou mf)";
+        } else if (a == L"--run-seconds") {
+            const std::wstring v = next();
+            o.runSeconds = _wtof(v.c_str());
+            if (o.runSeconds <= 0) o.error = "Durée invalide pour --run-seconds";
+        } else {
+            o.error = "Option inconnue: " + Utf8(argv[i]);
+        }
+    }
+    LocalFree(argv);
+    return o;
+}
+
+const wchar_t* HelpText()
+{
+    return LR"(PassView - zero-latency capture card viewer
+
+Usage: PassView.exe [options]
+
+  --list-modes             Liste les cartes et tous leurs modes, puis quitte
+  --device <nom>           Choisit la carte (partie du nom, ex. "UGREEN")
+  --mode <WxH@fps[:fmt]>   Force un mode, ex. 1920x1080@60  ou  1920x1080@60:mjpeg
+  --mjpeg-decoder <turbo|mf>  Décodeur MJPEG : libjpeg-turbo (défaut) ou Media Foundation
+  --vsync                  Active la VSync (désactivée par défaut = latence minimale)
+  --fullscreen             Démarre en plein écran
+  --stats                  Affiche l'overlay de mesure (F3) dès le démarrage
+  --run-seconds <N>        Mesure pendant N secondes, exporte un CSV et quitte
+
+Raccourcis : F3 stats · F11 / double-clic plein écran · Échap quitter le plein écran · V VSync
+)";
+}
+
+bool WriteToParentConsole(const std::wstring& text)
+{
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    const bool redirected = out && out != INVALID_HANDLE_VALUE && GetFileType(out) != FILE_TYPE_CHAR &&
+                            GetFileType(out) != FILE_TYPE_UNKNOWN;
+    if (redirected) {
+        // stdout piped or redirected to a file: write UTF-8.
+        const std::string u = Utf8(text);
+        DWORD written = 0;
+        return WriteFile(out, u.data(), static_cast<DWORD>(u.size()), &written, nullptr) != FALSE;
+    }
+    if (!AttachConsole(ATTACH_PARENT_PROCESS)) return false;
+    out = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (out == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    const std::wstring t = L"\r\n" + text;
+    WriteConsoleW(out, t.data(), static_cast<DWORD>(t.size()), &written, nullptr);
+    CloseHandle(out);
+    FreeConsole();
+    return true;
+}
+
+} // namespace pv

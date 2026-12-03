@@ -1,0 +1,51 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "pipeline/LatencyStats.h"
+#include "pipeline/VideoPipeline.h"
+
+namespace pv::ui {
+
+struct OverlayInputs {
+    const LatencyStats* stats = nullptr;
+    const PipelineStatus* status = nullptr;
+    uint64_t capturedFrames = 0;
+    uint64_t presentedFrames = 0; // video frames presented (not UI-only redraws)
+    uint64_t droppedFrames = 0;
+    uint64_t corruptFrames = 0;
+    bool vsync = false;
+    bool tearingSupported = false;
+    bool fullscreen = false;
+    std::string gpuName;
+};
+
+// F3 measurement overlay: proves how much time PassView itself adds,
+// from the moment Media Foundation hands over a frame to Present().
+class StatsOverlay {
+public:
+    void Draw(const OverlayInputs& in);
+
+    bool ConsumeExportRequest() { return std::exchange(exportRequested_, false); }
+    bool ConsumeResetRequest() { return std::exchange(resetRequested_, false); }
+    void SetExportResult(std::string text) { exportResult_ = std::move(text); }
+
+private:
+    void UpdateRates(const OverlayInputs& in);
+
+    bool exportRequested_ = false;
+    bool resetRequested_ = false;
+    std::string exportResult_;
+
+    int64_t rateT0_ = 0;
+    uint64_t rateCaptured0_ = 0;
+    uint64_t ratePresented0_ = 0;
+    uint64_t presentedTotal_ = 0;
+    double captureFps_ = 0;
+    double presentFps_ = 0;
+    std::vector<float> latency_, interval_;
+};
+
+} // namespace pv::ui

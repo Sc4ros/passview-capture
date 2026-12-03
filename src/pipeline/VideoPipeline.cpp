@@ -1,0 +1,268 @@
+#include "pipeline/VideoPipeline.h"
+
+#include <mfapi.h>
+#include <mferror.h>
+#include <objbase.h>
+
+#include <algorithm>
+#include <vector>
+
+#include "capture/DeviceEnum.h"
+#include "util/HResult.h"
+#include "util/Strings.h"
+#include "util/Threading.h"
+#include "util/Time.h"
+
+namespace pv {
+namespace {
+
+constexpr double kNoSignalAfterMs = 1500.0;
+constexpr DWORD kRetryDelayMs = 1000;
+
+std::string ExplainOpenError(HRESULT hr)
+{
+    switch (hr) {
+    case E_ACCESSDENIED:
+        return "Windows bloque l'accès à la carte. Ouvre Paramètres > Confidentialité et sécurité > Caméra "
+               "et autorise les applications de bureau à utiliser la caméra.";
+    case MF_E_VIDEO_DEVICE_LOCKED:
+    case MF_E_VIDEO_RECORDING_DEVICE_PREEMPTED:
+    case MF_E_HW_MFT_FAILED_START_STREAMING:
+    case HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION):
+        return "La carte est déjà utilisée par une autre application (OBS, Discord, l'appli Caméra…). "
+               "Ferme-la ou retire la source de la carte dans OBS : PassView réessaie tout seul.";
+    case MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED:
+        return "La carte a été débranchée. Rebranche-la : PassView la retrouvera tout seul.";
+    default:
+        return "Impossible d'ouvrir la carte (" + HrToString(hr) + "). PassView réessaie tout seul.";
+    }
+}
+
+bool IsBusyError(HRESULT hr)
+{
+    return hr == E_ACCESSDENIED || hr == MF_E_VIDEO_DEVICE_LOCKED || hr == MF_E_VIDEO_RECORDING_DEVICE_PREEMPTED || hr == MF_E_HW_MFT_FAILED_START_STREAMING ||
+           hr == HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION);
+}
+
+} // namespace
+
+const char* ToString(PipelineState s)
+{
+    switch (s) {
+    case PipelineState::Searching: return "Recherche";
+    case PipelineState::Opening: return "Ouverture";
+    case PipelineState::Streaming: return "Flux actif";
+    case PipelineState::NoSignal: return "Pas de signal";
+    case PipelineState::DeviceBusy: return "Carte occupée";
+    case PipelineState::Error: return "Erreur";
+    }
+    return "?";
+}
+
+VideoPipeline::VideoPipeline()
+{
+    wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    frameReady_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+}
+
+VideoPipeline::~VideoPipeline()
+{
+    Stop();
+    CloseHandle(wake_);
+    CloseHandle(frameReady_);
+}
+
+void VideoPipeline::Start(const PipelineConfig& config)
+{
+    Stop();
+    config_ = config;
+    stop_ = false;
+    thread_ = std::thread([this] { Run(); });
+}
+
+void VideoPipeline::Stop()
+{
+    if (!thread_.joinable()) return;
+    stop_ = true;
+    SetEvent(wake_);
+    thread_.join();
+}
+
+PipelineStatus VideoPipeline::Status() const
+{
+    std::lock_guard lock(statusMutex_);
+    return status_;
+}
+
+void VideoPipeline::SetState(PipelineState s, std::string message)
+{
+    std::lock_guard lock(statusMutex_);
+    // "Opening" is transient and retried every second while the card is busy: not worth a log line.
+    if ((status_.state != s || status_.message != message) && s != PipelineState::Opening) {
+        log::Info("État: {}{}{}", ToString(s), message.empty() ? "" : " — ", message);
+    }
+    status_.state = s;
+    status_.message = std::move(message);
+}
+
+void VideoPipeline::OnFrame(RawFrame&& frame)
+{
+    ++captured_;
+    lastFrameQpc_ = frame.tArrival;
+    if (useDecoder_) {
+        decoder_.Submit(std::move(frame)); // decoder signals frameReady_ once decoded
+    } else {
+        if (raw_.Put(std::move(frame))) ++droppedRaw_;
+        SetEvent(frameReady_);
+    }
+}
+
+void VideoPipeline::OnCaptureError(HRESULT hr)
+{
+    captureError_ = hr;
+    captureFailed_ = true;
+    SetEvent(wake_);
+}
+
+bool VideoPipeline::TryOpen()
+{
+    std::vector<CaptureDeviceInfo> devices;
+    if (FAILED(EnumerateVideoDevices(devices)) || devices.empty()) {
+        SetState(PipelineState::Searching, "Aucune carte de capture détectée. Branche ta carte en USB.");
+        return false;
+    }
+
+    // Candidate order: explicit match first, else real (non-virtual) devices that do 1080p50+ first.
+    std::vector<std::pair<CaptureDeviceInfo, std::vector<VideoMode>>> candidates;
+    for (const auto& d : devices) {
+        if (!config_.deviceMatch.empty()) {
+            if (!ContainsI(d.name, config_.deviceMatch) && d.symbolicLink != config_.deviceMatch) continue;
+        } else if (LooksLikeVirtualCamera(d)) {
+            continue;
+        }
+        std::vector<VideoMode> modes;
+        if (FAILED(EnumerateModes(d.symbolicLink, modes)) || modes.empty()) continue;
+        candidates.emplace_back(d, std::move(modes));
+    }
+    if (candidates.empty()) {
+        SetState(PipelineState::Searching, config_.deviceMatch.empty()
+                                               ? "Aucune carte de capture détectée. Branche ta carte en USB."
+                                               : "La carte « " + Utf8(config_.deviceMatch) + " » est introuvable.");
+        return false;
+    }
+    std::stable_sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) {
+        auto score = [](const std::vector<VideoMode>& ms) {
+            for (const auto& m : ms)
+                if (m.Supported() && m.height >= 1080 && m.Fps() >= 49.0) return 1;
+            return 0;
+        };
+        return score(a.second) > score(b.second);
+    });
+
+    const auto& [device, modes] = candidates.front();
+    std::optional<size_t> modeIndex = config_.mode ? PickRequestedMode(modes, *config_.mode) : PickBestMode(modes);
+    if (!modeIndex) {
+        if (config_.mode) log::Warn("Mode demandé introuvable, choix automatique");
+        modeIndex = PickBestMode(modes);
+    }
+    if (!modeIndex) {
+        SetState(PipelineState::Error, "La carte « " + Utf8(device.name) + " » ne propose aucun format compatible "
+                                       "(NV12, YUY2 ou MJPEG).");
+        return false;
+    }
+    const VideoMode mode = modes[*modeIndex];
+
+    {
+        std::lock_guard lock(statusMutex_);
+        status_.deviceName = device.name;
+        status_.mode = mode;
+    }
+    SetState(PipelineState::Opening);
+
+    capture_ = MfCapture::Create();
+    captureFailed_ = false;
+    MfCapture::OpenOptions opts;
+    opts.symbolicLink = device.symbolicLink;
+    opts.mode = mode;
+    opts.decodeMjpegWithMediaFoundation = config_.decodeMjpegWithMediaFoundation;
+
+    // Decoder must be running before the first frame can arrive.
+    const bool turbo = mode.format == PixelFormat::MJPEG && !config_.decodeMjpegWithMediaFoundation;
+    useDecoder_ = turbo;
+    raw_.Clear();
+    if (turbo) decoder_.Start(frameReady_);
+
+    lastFrameQpc_ = time::Now(); // grace period before "no signal"
+    const HRESULT hr = capture_->Open(opts, this);
+    if (FAILED(hr)) {
+        CloseCapture();
+        SetState(IsBusyError(hr) ? PipelineState::DeviceBusy : PipelineState::Error, ExplainOpenError(hr));
+        return false;
+    }
+
+    {
+        std::lock_guard lock(statusMutex_);
+        status_.deliveredFormat = capture_->OutputFormat();
+        status_.decoder = turbo ? "libjpeg-turbo" : (mode.format == PixelFormat::MJPEG ? "Media Foundation" : "aucun");
+    }
+    log::Info("Carte « {} » ouverte en {}", Utf8(device.name), mode.Describe());
+    capturedAtOpen_ = captured_.load(); // "Streaming" only once a frame really arrives
+    return true;
+}
+
+void VideoPipeline::CloseCapture()
+{
+    if (capture_) {
+        capture_->Close();
+        capture_.Reset();
+    }
+    decoder_.Stop();
+    useDecoder_ = false;
+    raw_.Clear();
+}
+
+void VideoPipeline::Run()
+{
+    SetCurrentThreadName(L"PassView capture control");
+    const HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+
+    bool open = false;
+    while (!stop_) {
+        if (!open) {
+            open = TryOpen();
+            if (!open) {
+                WaitForSingleObject(wake_, kRetryDelayMs);
+                continue;
+            }
+        }
+
+        WaitForSingleObject(wake_, 250);
+        if (stop_) break;
+
+        if (captureFailed_) {
+            const HRESULT hr = captureError_.load();
+            CloseCapture();
+            open = false;
+            SetState(IsBusyError(hr) ? PipelineState::DeviceBusy : PipelineState::Searching, ExplainOpenError(hr));
+            WaitForSingleObject(wake_, kRetryDelayMs);
+            continue;
+        }
+
+        const double sinceLast = time::ToMs(time::Now() - lastFrameQpc_.load());
+        const bool gotFrame = captured_.load() > capturedAtOpen_;
+        if (!gotFrame && sinceLast <= kNoSignalAfterMs) {
+            // still waiting for the first frame: stay in "Opening"
+        } else if (sinceLast > kNoSignalAfterMs) {
+            SetState(PipelineState::NoSignal,
+                "Pas de signal : allume ta console. Si elle est allumée, vérifie le câble HDMI et désactive HDCP "
+                "dans ses paramètres.");
+        } else {
+            SetState(PipelineState::Streaming);
+        }
+    }
+
+    CloseCapture();
+    if (SUCCEEDED(hrCom)) CoUninitialize();
+}
+
+} // namespace pv
