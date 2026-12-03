@@ -131,9 +131,12 @@ mouvement sur la carte graphique, ≈ 2 ms de calcul par image en 1080p).
 
 - **Coût : environ 17 ms de latence en plus** (une image), parce qu'il faut avoir reçu l'image
   suivante pour calculer celle du milieu. C'est pour ça que l'option est désactivée par défaut.
-- **Elle ne s'enclenche que si le jeu tourne vraiment à 30 images/s.** Jeu à 60 images/s, menus
-  fluides, écran fixe : rien n'est calculé ni retardé (le voyant passe en « veille »).
+- **Elle ne s'enclenche que pour un jeu à 30 images/s** (ou moins : 20-25 images/s sont aussi
+  adoucis), en un dixième de seconde environ. Jeu à 40, 45 ou 60 images/s, menus fluides, écran
+  fixe : rien n'est calculé ni retardé (le voyant passe en « veille »). En veille, l'option coûte
+  environ 0,1 ms.
 - Les changements de plan sont détectés : pas de mélange entre deux scènes.
+- Marche aussi avec les cartes qui envoient du MJPEG (images compressées).
 - Limites : autour des objets très rapides ou qui en cachent d'autres, de petits halos peuvent
   apparaître.
 - **Caméra virtuelle (OBS)** : par défaut elle reçoit les vraies images, sans calcul ni retard. Pour
@@ -174,9 +177,14 @@ dossier et `%APPDATA%\PassView`. PassView n'écrit rien d'autre sur ton PC.
 PassView.exe [--device <nom>] [--mode 1920x1080@60[:nv12|yuy2|mjpeg]] [--fullscreen] [--vsync] [--stats]
              [--list-modes] [--run-seconds N] [--mjpeg-decoder turbo|mf]
              [--camera-install user|machine [nom]] [--camera-uninstall user|machine]
+             [--test-source <motif>] [--test-mjpeg | --test-mjpeg-noisy]
 ```
 
 `--run-seconds 10` mesure la latence pendant 10 s, écrit un résumé dans le journal et exporte un CSV.
+
+`--test-source` remplace la carte par une fausse source qui imite un jeu (pour tester sans console) :
+`2` = jeu à 30 images/s, `1` = 60, `2,3` = 24, `fixe` = image fixe ; plusieurs segments de 6 s
+séparés par `/`, par exemple `--test-source 2/1/fixe/2`. Les réglages ne sont pas enregistrés.
 
 ---
 
@@ -237,8 +245,9 @@ replaces them with a picture computed halfway between two game pictures (GPU mot
 
 - **Cost: about 17 ms of extra latency** (one frame), because the next picture is needed to compute
   the middle one. That is why it is off by default.
-- **It only engages when the game really runs at 30 fps.** 60 fps games, still screens: nothing is
-  computed or delayed. Scene cuts are detected.
+- **It only engages for 30 fps games** (or lower: 20-25 fps get smoothed too), within about a tenth
+  of a second. 40, 45 or 60 fps games, still screens: nothing is computed or delayed. While idle the
+  option costs about 0.1 ms. Scene cuts are detected. Works with MJPEG cards too.
 - Limits: small halos may show around very fast or overlapping objects.
 - **Virtual camera (OBS)**: by default it receives the real frames, unchanged and undelayed. To stream
   or record at a smooth 60 fps, also turn on **Settings › Camera › "Generated frames in the camera"**:
@@ -293,7 +302,11 @@ Dependencies (static, through vcpkg): Dear ImGui, libjpeg-turbo, nanosvg, nlohma
 `camtest --list`, `camtest "PassView Camera" 5 out.bmp`.
 `tools/fgtest` checks frame generation offline on a synthetic 30 fps scene (moving background,
 moving object, static HUD, scene cut) and prints the quality (PSNR) against the true middle picture:
-`fgtest <background.jpg> <cut.jpg> <output folder>`.
+`fgtest <background.jpg> <cut.jpg> <output folder> [w=1920 h=1080 speed=1 savek=N]`.
+`PassView --test-source 2` replaces the card with a synthetic one sending a 30 fps game at 60 Hz
+(`1` = 60 fps, `2,3` = 24 fps, `fixe` = still, segments separated by `/`; `--test-mjpeg`,
+`--test-mjpeg-noisy`), to test the whole app, virtual camera included, without a console.
+`camtest "PassView Camera" 3 out.bmp 30` saves the last 30 consecutive camera frames.
 
 ### How it works (short)
 
