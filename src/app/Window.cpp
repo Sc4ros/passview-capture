@@ -2,6 +2,8 @@
 
 #include <dwmapi.h>
 
+#include <cstdint>
+
 #include "app/resource.h"
 #include "util/Log.h"
 
@@ -77,6 +79,31 @@ void Window::ApplyDarkTitleBar()
 }
 
 float Window::DpiScale() const { return hwnd_ ? static_cast<float>(GetDpiForWindow(hwnd_)) / 96.0f : 1.0f; }
+
+void Window::RestorePlacement(int x, int y, int w, int h, bool maximized)
+{
+    if (!hwnd_ || w < 200 || h < 150 || x == INT32_MIN) return;
+    RECT r{x, y, x + w, y + h};
+    if (!MonitorFromRect(&r, MONITOR_DEFAULTTONULL)) return; // that monitor is gone: keep the centered default
+    WINDOWPLACEMENT wp{sizeof(wp)};
+    GetWindowPlacement(hwnd_, &wp);
+    wp.rcNormalPosition = r;
+    wp.showCmd = maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+    SetWindowPlacement(hwnd_, &wp);
+}
+
+void Window::NormalPlacement(int& x, int& y, int& w, int& h, bool& maximized) const
+{
+    WINDOWPLACEMENT wp{sizeof(wp)};
+    if (fullscreen_) wp = savedPlacement_;
+    else GetWindowPlacement(hwnd_, &wp);
+    const RECT& r = wp.rcNormalPosition;
+    x = r.left;
+    y = r.top;
+    w = r.right - r.left;
+    h = r.bottom - r.top;
+    maximized = wp.showCmd == SW_SHOWMAXIMIZED;
+}
 
 void Window::ClientSize(UINT& w, UINT& h) const
 {

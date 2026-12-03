@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "capture/MfCapture.h"
 #include "pipeline/Frames.h"
@@ -24,7 +25,8 @@ enum class PipelineState {
 };
 
 struct PipelineConfig {
-    std::wstring deviceMatch;         // empty = automatic
+    std::wstring deviceLink;          // exact device (symbolic link); empty = automatic
+    std::wstring deviceName;          // fallback when the link changed (other USB port), or --device
     std::optional<ModeRequest> mode;  // empty = best mode
     bool decodeMjpegWithMediaFoundation = false;
 };
@@ -32,10 +34,18 @@ struct PipelineConfig {
 struct PipelineStatus {
     PipelineState state = PipelineState::Searching;
     std::wstring deviceName;
+    std::wstring deviceLink;
     VideoMode mode;
+    std::optional<VideoMode> bestMode; // what "Automatic" picks on this device
     PixelFormat deliveredFormat = PixelFormat::Unknown;
     std::string decoder;  // "aucun", "libjpeg-turbo", "Media Foundation"
     std::string message;  // human-readable detail for the UI
+};
+
+struct DeviceEntry {
+    CaptureDeviceInfo info;
+    std::vector<VideoMode> modes; // empty if not probed (virtual cameras are probed on demand)
+    bool isVirtual = false;
 };
 
 // Owns the capture device and the decoder. A control thread opens the card,
@@ -47,6 +57,10 @@ public:
 
     void Start(const PipelineConfig& config);
     void Stop();
+    // Switches device/mode without blocking the caller: the control thread reopens.
+    void Reconfigure(const PipelineConfig& config);
+    void RequestDeviceRefresh();
+    std::vector<DeviceEntry> Devices() const;
 
     // Auto-reset event signaled whenever a new frame is ready for the renderer.
     HANDLE FrameReadyEvent() const { return frameReady_; }
@@ -71,8 +85,13 @@ private:
     bool TryOpen();
     void CloseCapture();
     void SetState(PipelineState s, std::string message = {});
+    void PublishDevices(const std::vector<CaptureDeviceInfo>& found, bool probeAll);
 
     PipelineConfig config_;
+    std::mutex configMutex_;
+    PipelineConfig pendingConfig_;
+    std::atomic<bool> reconfigure_{false};
+    std::atomic<bool> refreshDevices_{false};
     std::thread thread_;
     HANDLE wake_ = nullptr;
     HANDLE frameReady_ = nullptr;
@@ -92,6 +111,7 @@ private:
 
     mutable std::mutex statusMutex_;
     PipelineStatus status_;
+    std::vector<DeviceEntry> devices_; // guarded by statusMutex_
 };
 
 const char* ToString(PipelineState s);

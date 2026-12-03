@@ -124,65 +124,130 @@ void VideoPipeline::OnCaptureError(HRESULT hr)
     SetEvent(wake_);
 }
 
+void VideoPipeline::Reconfigure(const PipelineConfig& config)
+{
+    {
+        std::lock_guard lock(configMutex_);
+        pendingConfig_ = config;
+    }
+    reconfigure_ = true;
+    SetEvent(wake_);
+}
+
+void VideoPipeline::RequestDeviceRefresh()
+{
+    refreshDevices_ = true;
+    SetEvent(wake_);
+}
+
+std::vector<DeviceEntry> VideoPipeline::Devices() const
+{
+    std::lock_guard lock(statusMutex_);
+    return devices_;
+}
+
+void VideoPipeline::PublishDevices(const std::vector<CaptureDeviceInfo>& found, bool probeAll)
+{
+    // Keep already-known mode lists (the open device cannot always be probed twice).
+    std::vector<DeviceEntry> old;
+    {
+        std::lock_guard lock(statusMutex_);
+        old = devices_;
+    }
+    std::vector<DeviceEntry> list;
+    for (const auto& d : found) {
+        DeviceEntry e;
+        e.info = d;
+        e.isVirtual = LooksLikeVirtualCamera(d);
+        for (const auto& o : old) {
+            if (o.info.symbolicLink == d.symbolicLink) e.modes = o.modes;
+        }
+        if (e.modes.empty() && (probeAll || !e.isVirtual)) EnumerateModes(d.symbolicLink, e.modes);
+        list.push_back(std::move(e));
+    }
+    std::lock_guard lock(statusMutex_);
+    devices_ = std::move(list);
+}
+
 bool VideoPipeline::TryOpen()
 {
-    std::vector<CaptureDeviceInfo> devices;
-    if (FAILED(EnumerateVideoDevices(devices)) || devices.empty()) {
+    std::vector<CaptureDeviceInfo> found;
+    if (FAILED(EnumerateVideoDevices(found)) || found.empty()) {
+        PublishDevices({}, false);
         SetState(PipelineState::Searching, "Aucune carte de capture détectée. Branche ta carte en USB.");
         return false;
     }
+    PublishDevices(found, false);
+    std::vector<DeviceEntry> devices = Devices();
 
-    // Candidate order: explicit match first, else real (non-virtual) devices that do 1080p50+ first.
-    std::vector<std::pair<CaptureDeviceInfo, std::vector<VideoMode>>> candidates;
-    for (const auto& d : devices) {
-        if (!config_.deviceMatch.empty()) {
-            if (!ContainsI(d.name, config_.deviceMatch) && d.symbolicLink != config_.deviceMatch) continue;
-        } else if (LooksLikeVirtualCamera(d)) {
-            continue;
-        }
-        std::vector<VideoMode> modes;
-        if (FAILED(EnumerateModes(d.symbolicLink, modes)) || modes.empty()) continue;
-        candidates.emplace_back(d, std::move(modes));
+    // 1. the exact device chosen by the user, 2. same name (replugged on another port),
+    // 3. automatic: real capture cards that do 1080p50+ first.
+    const DeviceEntry* chosen = nullptr;
+    for (const auto& d : devices)
+        if (!config_.deviceLink.empty() && d.info.symbolicLink == config_.deviceLink) chosen = &d;
+    if (!chosen && !config_.deviceName.empty()) {
+        for (const auto& d : devices)
+            if (ContainsI(d.info.name, config_.deviceName)) {
+                chosen = &d;
+                break;
+            }
     }
-    if (candidates.empty()) {
-        SetState(PipelineState::Searching, config_.deviceMatch.empty()
-                                               ? "Aucune carte de capture détectée. Branche ta carte en USB."
-                                               : "La carte « " + Utf8(config_.deviceMatch) + " » est introuvable.");
+    if (chosen && chosen->modes.empty()) {
+        // A virtual camera picked by hand: probe it now.
+        for (auto& d : devices)
+            if (&d == chosen) EnumerateModes(d.info.symbolicLink, d.modes);
+        std::lock_guard lock(statusMutex_);
+        for (auto& d : devices_)
+            if (d.info.symbolicLink == chosen->info.symbolicLink) d.modes = chosen->modes;
+    }
+    const bool explicitChoice = !config_.deviceLink.empty() || !config_.deviceName.empty();
+    if (!chosen) {
+        if (explicitChoice) log::Warn("La carte choisie « {} » est absente : choix automatique", Utf8(config_.deviceName));
+        auto score = [](const DeviceEntry& d) {
+            int s = d.modes.empty() ? -1 : 0;
+            for (const auto& m : d.modes)
+                if (m.Supported() && m.height >= 1080 && m.Fps() >= 49.0) s = 1;
+            return s;
+        };
+        for (const auto& d : devices) {
+            if (d.isVirtual || d.modes.empty()) continue;
+            if (!chosen || score(d) > score(*chosen)) chosen = &d;
+        }
+    }
+    if (!chosen || chosen->modes.empty()) {
+        SetState(PipelineState::Searching, "Aucune carte de capture détectée. Branche ta carte en USB.");
         return false;
     }
-    std::stable_sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) {
-        auto score = [](const std::vector<VideoMode>& ms) {
-            for (const auto& m : ms)
-                if (m.Supported() && m.height >= 1080 && m.Fps() >= 49.0) return 1;
-            return 0;
-        };
-        return score(a.second) > score(b.second);
-    });
+    const DeviceEntry& device = *chosen;
+    const std::vector<VideoMode>& modes = device.modes;
 
-    const auto& [device, modes] = candidates.front();
-    std::optional<size_t> modeIndex = config_.mode ? PickRequestedMode(modes, *config_.mode) : PickBestMode(modes);
+    const std::optional<size_t> best = PickBestMode(modes);
+    std::optional<size_t> modeIndex = config_.mode ? PickRequestedMode(modes, *config_.mode) : best;
     if (!modeIndex) {
         if (config_.mode) log::Warn("Mode demandé introuvable, choix automatique");
-        modeIndex = PickBestMode(modes);
+        modeIndex = best;
     }
     if (!modeIndex) {
-        SetState(PipelineState::Error, "La carte « " + Utf8(device.name) + " » ne propose aucun format compatible "
-                                       "(NV12, YUY2 ou MJPEG).");
+        SetState(PipelineState::Error, "La carte « " + Utf8(device.info.name) +
+                                           " » ne propose aucun format compatible (NV12, YUY2 ou MJPEG).");
         return false;
     }
     const VideoMode mode = modes[*modeIndex];
 
     {
         std::lock_guard lock(statusMutex_);
-        status_.deviceName = device.name;
+        status_.deviceName = device.info.name;
+        status_.deviceLink = device.info.symbolicLink;
         status_.mode = mode;
+        status_.bestMode = best ? std::optional<VideoMode>(modes[*best]) : std::nullopt;
+        status_.decoder.clear();
     }
     SetState(PipelineState::Opening);
 
     capture_ = MfCapture::Create();
     captureFailed_ = false;
     MfCapture::OpenOptions opts;
-    opts.symbolicLink = device.symbolicLink;
+    opts.symbolicLink = device.info.symbolicLink;
     opts.mode = mode;
     opts.decodeMjpegWithMediaFoundation = config_.decodeMjpegWithMediaFoundation;
 
@@ -205,7 +270,7 @@ bool VideoPipeline::TryOpen()
         status_.deliveredFormat = capture_->OutputFormat();
         status_.decoder = turbo ? "libjpeg-turbo" : (mode.format == PixelFormat::MJPEG ? "Media Foundation" : "aucun");
     }
-    log::Info("Carte « {} » ouverte en {}", Utf8(device.name), mode.Describe());
+    log::Info("Carte « {} » ouverte en {}", Utf8(device.info.name), mode.Describe());
     capturedAtOpen_ = captured_.load(); // "Streaming" only once a frame really arrives
     return true;
 }
@@ -228,6 +293,17 @@ void VideoPipeline::Run()
 
     bool open = false;
     while (!stop_) {
+        if (reconfigure_.exchange(false)) {
+            CloseCapture();
+            open = false;
+            std::lock_guard lock(configMutex_);
+            config_ = pendingConfig_;
+            log::Info("Nouvelle configuration vidéo demandée");
+        }
+        if (refreshDevices_.exchange(false) && open) {
+            std::vector<CaptureDeviceInfo> found;
+            if (SUCCEEDED(EnumerateVideoDevices(found))) PublishDevices(found, false);
+        }
         if (!open) {
             open = TryOpen();
             if (!open) {
@@ -238,6 +314,7 @@ void VideoPipeline::Run()
 
         WaitForSingleObject(wake_, 250);
         if (stop_) break;
+        if (reconfigure_ || refreshDevices_) continue;
 
         if (captureFailed_) {
             const HRESULT hr = captureError_.load();

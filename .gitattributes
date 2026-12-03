@@ -1,3 +1,5 @@
 * text=auto
 *.ico binary
 *.png binary
+*.ttf binary
+*.otf binary

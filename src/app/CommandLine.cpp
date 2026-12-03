@@ -53,7 +53,7 @@ AppOptions ParseCommandLine()
         else if (a == L"--vsync") o.vsync = true;
         else if (a == L"--fullscreen") o.fullscreen = true;
         else if (a == L"--stats") o.showStats = true;
-        else if (a == L"--device") o.pipeline.deviceMatch = next();
+        else if (a == L"--device") o.pipeline.deviceName = next();
         else if (a == L"--mode") {
             ModeRequest req;
             const std::wstring v = next();

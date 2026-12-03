@@ -1,0 +1,96 @@
+#pragma once
+
+#include <d3d11.h>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "app/resource.h"
+#include "config/Settings.h"
+#include "pipeline/VideoPipeline.h"
+#include "ui/StatsOverlay.h"
+#include "ui/SvgTexture.h"
+#include "ui/Theme.h"
+#include "ui/Widgets.h"
+
+namespace pv::ui {
+
+struct UiFrameInput {
+    ID3D11Device* device = nullptr;
+    const PipelineStatus* status = nullptr;
+    const std::vector<DeviceEntry>* devices = nullptr; // only when NeedsDeviceList()
+    bool videoVisible = false;
+    bool fullscreen = false;
+    OverlayInputs overlay;
+};
+
+// What the user asked for this frame; App applies it.
+struct UiActions {
+    bool toggleFullscreen = false;
+    bool videoSourceChanged = false; // device / mode / decoder → reconfigure the pipeline
+    bool refreshDevices = false;
+    bool settingsChanged = false;    // persist settings.json
+    bool openLogsFolder = false;
+    bool exportCsv = false;
+    bool resetStats = false;
+};
+
+// Everything drawn on top of the video. When the video plays and the mouse is idle,
+// it draws nothing at all: the picture gets 100 % of the window.
+class UiLayer {
+public:
+    void Init(Settings* settings) { settings_ = settings; }
+    void SetFonts(const Fonts& f) { fonts_ = f; }
+    void ReleaseGpu();
+
+    void NotifyActivity();
+    void NotifyMouseLeave();
+    bool CursorHidden() const { return cursorHidden_; }
+    bool NeedsDeviceList() const { return settingsOpen_ || panelAnim_.value > 0.0f || WelcomeVisible(); }
+    bool WelcomeVisible() const { return settings_ && !settings_->firstRunDone && !welcomeDismissed_; }
+
+    // True while the user interacts with the UI: the app then redraws at >= 60 Hz even
+    // if the capture delivers fewer frames (e.g. a 30 fps mode).
+    bool IsInteractive() const
+    {
+        return settingsOpen_ || panelAnim_.value > 0.0f || WelcomeVisible() || toastAnim_.value > 0.0f || barAnim_.value > 0.0f;
+    }
+
+    void ToggleSettings() { settingsOpen_ = !settingsOpen_; NotifyActivity(); }
+    bool CloseTopmost(); // Esc: closes the settings panel first. Returns true if it consumed the key.
+    void ShowToast(std::string text, const char* icon = nullptr);
+    void ForceWelcome() { welcomeDismissed_ = false; }
+
+    void Draw(const UiFrameInput& in, UiActions& out);
+
+private:
+    void DrawStatusScreen(const UiFrameInput& in);
+    void DrawControlBar(const UiFrameInput& in, UiActions& out, float alpha);
+    void DrawSettingsPanel(const UiFrameInput& in, UiActions& out);
+    void DrawWelcome(const UiFrameInput& in, UiActions& out);
+    void DrawToast(float dt);
+
+    Settings* settings_ = nullptr;
+    Fonts fonts_;
+    SvgTexture symbol_{IDR_LOGO_SYMBOL};
+    SvgTexture wordmark_{IDR_LOGO_HORIZONTAL};
+    StatsOverlay overlay_;
+
+    int64_t lastActivity_ = 0;
+    bool mouseInside_ = true;
+    bool cursorHidden_ = false;
+    bool settingsOpen_ = false;
+    bool welcomeDismissed_ = false;
+    bool barHovered_ = false;
+    Tween barAnim_;
+    Tween panelAnim_;
+    Tween welcomeAnim_{1.0f};
+
+    std::string toast_;
+    const char* toastIcon_ = nullptr;
+    float toastTime_ = 0.0f;
+    Tween toastAnim_;
+};
+
+} // namespace pv::ui

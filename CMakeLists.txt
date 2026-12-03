@@ -1,7 +1,7 @@
 ﻿cmake_minimum_required(VERSION 3.25)
 
 project(PassView
-    VERSION 0.1.0
+    VERSION 0.2.0
     DESCRIPTION "Zero-latency capture card viewer & virtual camera for Windows"
     HOMEPAGE_URL "https://github.com/Sc4ros/passview-capture"
     LANGUAGES CXX)
@@ -18,6 +18,8 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 find_package(imgui CONFIG REQUIRED)
 find_package(libjpeg-turbo CONFIG REQUIRED)
+find_package(NanoSVG CONFIG REQUIRED)
+find_package(nlohmann_json CONFIG REQUIRED)
 
 include(cmake/CompileShaders.cmake)
 
@@ -36,6 +38,9 @@ add_executable(PassView WIN32
     src/app/CommandLine.h
     src/app/Window.cpp
     src/app/Window.h
+    src/app/resource.h
+    src/config/Settings.cpp
+    src/config/Settings.h
     src/capture/CaptureTypes.cpp
     src/capture/CaptureTypes.h
     src/capture/DeviceEnum.cpp
@@ -54,8 +59,15 @@ add_executable(PassView WIN32
     src/render/Shaders.hlsl
     src/ui/StatsOverlay.cpp
     src/ui/StatsOverlay.h
-    src/ui/StatusScreen.cpp
-    src/ui/StatusScreen.h
+    src/ui/Icons.h
+    src/ui/SvgTexture.cpp
+    src/ui/SvgTexture.h
+    src/ui/Theme.cpp
+    src/ui/Theme.h
+    src/ui/UiLayer.cpp
+    src/ui/UiLayer.h
+    src/ui/Widgets.cpp
+    src/ui/Widgets.h
     src/util/HResult.cpp
     src/util/HResult.h
     src/util/Log.cpp
@@ -84,6 +96,8 @@ target_link_options(PassView PRIVATE $<$<CONFIG:Release>:/DEBUG /OPT:REF /OPT:IC
 
 target_link_libraries(PassView PRIVATE
     imgui::imgui
+    NanoSVG::nanosvg NanoSVG::nanosvgrast
+    nlohmann_json::nlohmann_json
     $<IF:$<TARGET_EXISTS:libjpeg-turbo::turbojpeg-static>,libjpeg-turbo::turbojpeg-static,libjpeg-turbo::turbojpeg>
     d3d11 dxgi dxguid dwmapi
     mfplat mf mfreadwrite mfuuid

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <string>
 
+#include "config/Settings.h"
 #include "pipeline/Frames.h"
 
 namespace pv {
@@ -43,6 +44,7 @@ public:
     bool SubmitRaw(const RawFrame& frame);
     bool SubmitYuv(const YuvFrame& frame);
     void DropFrame() { hasFrame_ = false; }
+    void SetColorRange(ColorRangeOverride r) { colorRange_ = r; }
     bool HasFrame() const { return hasFrame_; }
     uint32_t FrameWidth() const { return frameW_; }
     uint32_t FrameHeight() const { return frameH_; }
@@ -105,6 +107,11 @@ private:
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> frameSrv_;
     uint32_t frameW_ = 0, frameH_ = 0;
     bool hasFrame_ = false;
+    ColorRangeOverride colorRange_ = ColorRangeOverride::Auto;
+    bool FullRange(bool declared) const
+    {
+        return colorRange_ == ColorRangeOverride::Auto ? declared : colorRange_ == ColorRangeOverride::Full;
+    }
 
     struct GpuTimer {
         Microsoft::WRL::ComPtr<ID3D11Query> disjoint, begin, end;

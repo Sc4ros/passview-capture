@@ -374,7 +374,7 @@ bool Renderer::SubmitRaw(const RawFrame& f)
         if (absPitch >= rowBytes && (length == 0 || uint64_t{length} >= absPitch * (f.height - 1) + rowBytes) &&
             EnsureDynamic(yuy2_, DXGI_FORMAT_R8G8B8A8_UNORM, f.width / 2, f.height) && EnsureFrameTarget(f.width, f.height) &&
             UploadPlane(yuy2_, scan0, pitch, rowBytes, f.height)) {
-            SetColorParams(f.bt709, f.fullRange, f.width, f.height);
+            SetColorParams(f.bt709, FullRange(f.fullRange), f.width, f.height);
             ID3D11ShaderResourceView* srv = yuy2_.srv.Get();
             Convert(psYuy2_.Get(), &srv, 1);
             ok = true;
@@ -392,7 +392,7 @@ bool Renderer::SubmitRaw(const RawFrame& f)
             EnsureDynamic(chromaUV_, DXGI_FORMAT_R8G8_UNORM, f.width / 2, f.height / 2) &&
             EnsureFrameTarget(f.width, f.height) && UploadPlane(lumaY_, scan0, pitch, f.width, f.height) &&
             UploadPlane(chromaUV_, scan0 + absPitch * lumaRows, pitch, f.width, f.height / 2)) {
-            SetColorParams(f.bt709, f.fullRange, f.width, f.height);
+            SetColorParams(f.bt709, FullRange(f.fullRange), f.width, f.height);
             ID3D11ShaderResourceView* srvs[2] = {lumaY_.srv.Get(), chromaUV_.srv.Get()};
             Convert(psNv12_.Get(), srvs, 2);
             ok = true;
@@ -427,7 +427,7 @@ bool Renderer::SubmitYuv(const YuvFrame& f)
         }
     }
     // JPEG (JFIF) is always BT.601, full range.
-    SetColorParams(false, true, f.width, f.height);
+    SetColorParams(false, FullRange(true), f.width, f.height);
     Convert(psPlanar_.Get(), srvs, 3);
     return true;
 }
@@ -519,12 +519,14 @@ bool Renderer::PollGpuTime(uint64_t& seq, float& ms)
     if (!t.pending) return false;
     D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
     if (context_->GetData(t.disjoint.Get(), &dj, sizeof dj, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) return false;
+    // Some drivers (AMD) resolve the disjoint query before the timestamps: keep the timer
+    // pending and retry on a later frame instead of discarding the measurement.
     UINT64 b = 0, e = 0;
-    const bool okB = context_->GetData(t.begin.Get(), &b, sizeof b, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK;
-    const bool okE = context_->GetData(t.end.Get(), &e, sizeof e, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK;
+    if (context_->GetData(t.begin.Get(), &b, sizeof b, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) return false;
+    if (context_->GetData(t.end.Get(), &e, sizeof e, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) return false;
     t.pending = false;
     timerRead_ = (timerRead_ + 1) % kTimers;
-    if (!okB || !okE || dj.Disjoint || dj.Frequency == 0 || e < b) return false;
+    if (dj.Disjoint || dj.Frequency == 0 || e < b) return false;
     seq = t.seq;
     ms = static_cast<float>(static_cast<double>(e - b) * 1000.0 / static_cast<double>(dj.Frequency));
     return true;

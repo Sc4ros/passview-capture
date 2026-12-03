@@ -6,11 +6,15 @@
 #include <imgui_impl_win32.h>
 #include <mfapi.h>
 #include <shellapi.h>
+#include <windowsx.h>
 
 #include <filesystem>
 #include <format>
+#include <mutex>
+#include <thread>
 
-#include "ui/StatusScreen.h"
+#include "ui/Icons.h"
+#include "ui/Theme.h"
 #include "util/HResult.h"
 #include "util/Strings.h"
 #include "util/Threading.h"
@@ -26,26 +30,17 @@ constexpr UINT_PTR kSizeMoveTimer = 1;
 constexpr double kIdleRedrawMs = 16.0;
 // If frames stop while "streaming", still refresh the UI this often.
 constexpr double kStallRedrawMs = 100.0;
+// Settings are written this long after the last change (and on exit).
+constexpr double kSaveDelayMs = 500.0;
 
-ImGuiStyle MakeBaseStyle()
+std::mutex g_saveMutex;
+
+PixelFormat ParseFormat(const std::string& s)
 {
-    ImGuiStyle s;
-    ImGui::StyleColorsDark(&s);
-    s.WindowRounding = 12.0f;
-    s.FrameRounding = 8.0f;
-    s.GrabRounding = 8.0f;
-    s.WindowBorderSize = 0.0f;
-    s.FramePadding = ImVec2(12, 7);
-    s.ItemSpacing = ImVec2(10, 7);
-    ImVec4* c = s.Colors;
-    c[ImGuiCol_WindowBg] = ImVec4(0.059f, 0.067f, 0.090f, 0.94f); // #0F1117
-    c[ImGuiCol_Button] = ImVec4(0.486f, 0.361f, 1.0f, 0.75f);     // #7C5CFF
-    c[ImGuiCol_ButtonHovered] = ImVec4(0.56f, 0.45f, 1.0f, 1.0f);
-    c[ImGuiCol_ButtonActive] = ImVec4(0.42f, 0.30f, 0.92f, 1.0f);
-    c[ImGuiCol_Separator] = ImVec4(1, 1, 1, 0.08f);
-    c[ImGuiCol_PlotLines] = ImVec4(0.62f, 0.65f, 0.72f, 1.0f);
-    c[ImGuiCol_FrameBg] = ImVec4(1, 1, 1, 0.05f);
-    return s;
+    if (s == "NV12") return PixelFormat::NV12;
+    if (s == "YUY2") return PixelFormat::YUY2;
+    if (s == "MJPEG") return PixelFormat::MJPEG;
+    return PixelFormat::Unknown;
 }
 
 } // namespace
@@ -53,8 +48,13 @@ ImGuiStyle MakeBaseStyle()
 int App::Run(const AppOptions& options)
 {
     options_ = options;
-    vsync_ = options.vsync;
-    showStats_ = options.showStats || options.runSeconds > 0;
+    settings_ = LoadSettings();
+    // A benchmark run (--run-seconds) must not touch the user's settings.
+    persistSettings_ = options.runSeconds <= 0;
+    if (options.vsync) settings_.vsync = true;
+    if (options.showStats || options.runSeconds > 0) settings_.showStats = true;
+    if (options.runSeconds > 0) settings_.firstRunDone = true;
+    ui_.Init(&settings_);
 
     const HRESULT hrCom = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     HRESULT hr = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
@@ -77,6 +77,7 @@ int App::Run(const AppOptions& options)
         MessageBoxW(nullptr, L"Impossible de créer la fenêtre PassView.", L"PassView", MB_ICONERROR);
         return 1;
     }
+    window_.RestorePlacement(settings_.windowX, settings_.windowY, settings_.windowW, settings_.windowH, settings_.windowMaximized);
     dpiScale_ = window_.DpiScale();
     if (!InitGraphics()) {
         const std::wstring msg = L"Impossible d'initialiser Direct3D 11.\n\nMets à jour le pilote de ta carte "
@@ -85,16 +86,17 @@ int App::Run(const AppOptions& options)
         MessageBoxW(window_.Handle(), msg.c_str(), L"PassView", MB_ICONERROR);
         return 1;
     }
-    if (options.fullscreen) window_.SetFullscreen(true);
+    if (options.fullscreen || settings_.fullscreen) SetFullscreen(true);
 
-    pipeline_.Start(options.pipeline);
+    pipeline_.Start(MakePipelineConfig());
 
     const int64_t start = time::Now();
     const HANDLE frameEvent = pipeline_.FrameReadyEvent();
     bool running = true;
     while (running) {
         const PipelineState state = pipeline_.Status().state;
-        const DWORD timeout = state == PipelineState::Streaming ? static_cast<DWORD>(kStallRedrawMs) : static_cast<DWORD>(kIdleRedrawMs);
+        const bool idleUi = state == PipelineState::Streaming && !ui_.IsInteractive();
+        const DWORD timeout = idleUi ? static_cast<DWORD>(kStallRedrawMs) : static_cast<DWORD>(kIdleRedrawMs);
         // Wakes up the instant a frame is ready OR a window message arrives: no fixed-rate loop.
         MsgWaitForMultipleObjectsEx(1, &frameEvent, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 
@@ -108,6 +110,8 @@ int App::Run(const AppOptions& options)
 
         Tick(false);
 
+        if (settingsDirtyQpc_ && time::ToMs(time::Now() - settingsDirtyQpc_) > kSaveDelayMs) SaveSettingsNow(true);
+
         if (options.runSeconds > 0 && time::ToMs(time::Now() - start) >= options.runSeconds * 1000.0) {
             LogSummary();
             ExportCsv();
@@ -117,10 +121,35 @@ int App::Run(const AppOptions& options)
 
     pipeline_.Stop();
     ShutdownGraphics();
+    SaveSettingsNow(false);
     MFUnregisterPlatformFromMMCSS();
     MFShutdown();
     if (SUCCEEDED(hrCom)) CoUninitialize();
     return 0;
+}
+
+PipelineConfig App::MakePipelineConfig() const
+{
+    PipelineConfig c;
+    c.deviceLink = settings_.deviceLink;
+    c.deviceName = settings_.deviceName;
+    if (!settings_.autoMode && settings_.modeWidth) {
+        ModeRequest r;
+        r.width = settings_.modeWidth;
+        r.height = settings_.modeHeight;
+        r.fps = settings_.modeFps;
+        r.format = ParseFormat(settings_.modeFormat);
+        c.mode = r;
+    }
+    c.decodeMjpegWithMediaFoundation = settings_.mjpegWithMediaFoundation;
+    // Command-line options win over saved settings for this run.
+    if (!options_.pipeline.deviceName.empty()) {
+        c.deviceLink.clear();
+        c.deviceName = options_.pipeline.deviceName;
+    }
+    if (options_.pipeline.mode) c.mode = options_.pipeline.mode;
+    if (options_.pipeline.decodeMjpegWithMediaFoundation) c.decodeMjpegWithMediaFoundation = true;
+    return c;
 }
 
 bool App::InitGraphics()
@@ -132,6 +161,7 @@ bool App::InitGraphics()
 
 void App::ShutdownGraphics()
 {
+    ui_.ReleaseGpu();
     if (imguiReady_) {
         ImGui_ImplDX11_Shutdown();
         ImGui_ImplWin32_Shutdown();
@@ -146,16 +176,13 @@ void App::InitImGui()
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
-    io.IniFilename = nullptr; // settings live in PassView's own JSON (step 5)
+    io.IniFilename = nullptr; // PassView keeps its own settings.json
     io.LogFilename = nullptr;
-    io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
-
-    // Step 1 uses Segoe UI (always present on Windows). Step 2 embeds Inter + icons.
-    wchar_t winDir[MAX_PATH]{};
-    GetWindowsDirectoryW(winDir, MAX_PATH);
-    const std::string font = Utf8(std::wstring(winDir) + L"\\Fonts\\segoeui.ttf");
-    if (std::filesystem::exists(Wide(font))) io.Fonts->AddFontFromFileTTF(font.c_str(), 17.0f);
-    else io.Fonts->AddFontDefault();
+    io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange; // PassView owns the cursor (auto-hide)
+#ifdef NDEBUG
+    io.ConfigErrorRecoveryEnableTooltip = false; // ImGui developer hints never reach end users
+#endif
+    ui_.SetFonts(ui::LoadFonts());
 
     ImGui_ImplWin32_Init(window_.Handle());
     ImGui_ImplDX11_Init(renderer_.Device(), renderer_.Context());
@@ -166,10 +193,72 @@ void App::InitImGui()
 void App::ApplyDpi(float scale)
 {
     dpiScale_ = scale;
-    ImGuiStyle& style = ImGui::GetStyle();
-    style = MakeBaseStyle();
-    style.ScaleAllSizes(scale);
-    style.FontScaleDpi = scale;
+    ui::ApplyStyle(scale);
+}
+
+void App::SetFullscreen(bool on)
+{
+    window_.SetFullscreen(on);
+    if (settings_.fullscreen != on) {
+        settings_.fullscreen = on;
+        MarkSettingsDirty();
+    }
+}
+
+void App::MarkSettingsDirty()
+{
+    if (persistSettings_) settingsDirtyQpc_ = time::Now();
+}
+
+void App::SaveSettingsNow(bool async)
+{
+    if (!persistSettings_) return;
+    settingsDirtyQpc_ = 0;
+    if (window_.Handle()) {
+        window_.NormalPlacement(settings_.windowX, settings_.windowY, settings_.windowW, settings_.windowH, settings_.windowMaximized);
+    }
+    Settings copy = settings_;
+    auto save = [copy] {
+        std::lock_guard lock(g_saveMutex);
+        SaveSettings(copy);
+    };
+    // Disk I/O never runs on the render thread during play.
+    if (async) std::thread(save).detach();
+    else save();
+}
+
+bool App::OnKey(WPARAM key)
+{
+    const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    switch (key) {
+    case VK_F3:
+        settings_.showStats = !settings_.showStats;
+        MarkSettingsDirty();
+        return true;
+    case VK_F11: SetFullscreen(!window_.IsFullscreen()); return true;
+    case VK_ESCAPE:
+        if (!ui_.CloseTopmost()) SetFullscreen(false);
+        return true;
+    case 'M':
+        if (ctrl) return false;
+        settings_.muted = !settings_.muted;
+        ui_.ShowToast(settings_.muted ? "Son coupé" : "Son rétabli", settings_.muted ? ICON_VOLUME_XMARK : ICON_VOLUME_HIGH);
+        MarkSettingsDirty();
+        return true;
+    case 'V':
+        if (ctrl) return false;
+        settings_.vsync = !settings_.vsync;
+        log::Info("VSync: {}", settings_.vsync ? "ON" : "OFF");
+        ui_.ShowToast(settings_.vsync ? "VSync activée" : "VSync désactivée : latence minimale", ICON_DISPLAY);
+        stats_.Reset();
+        MarkSettingsDirty();
+        return true;
+    case VK_OEM_COMMA:
+        if (!ctrl) return false;
+        ui_.ToggleSettings();
+        return true;
+    default: return false;
+    }
 }
 
 std::optional<LRESULT> App::OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -182,12 +271,11 @@ std::optional<LRESULT> App::OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return std::nullopt;
     case WM_ENTERSIZEMOVE:
         // Windows runs a modal loop while the window is dragged: keep the video alive with a timer.
-        inSizeMove_ = true;
         SetTimer(hwnd, kSizeMoveTimer, 1, nullptr);
         return 0;
     case WM_EXITSIZEMOVE:
-        inSizeMove_ = false;
         KillTimer(hwnd, kSizeMoveTimer);
+        MarkSettingsDirty(); // window position changed
         return 0;
     case WM_TIMER:
         if (wp == kSizeMoveTimer) {
@@ -198,30 +286,78 @@ std::optional<LRESULT> App::OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_DPICHANGED:
         if (imguiReady_) ApplyDpi(static_cast<float>(HIWORD(wp)) / 96.0f);
         return std::nullopt; // Window resizes itself to the suggested rect
+    case WM_MOUSEMOVE: {
+        const POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (p.x != lastMouse_.x || p.y != lastMouse_.y) { // some drivers send moves without motion
+            lastMouse_ = p;
+            ui_.NotifyActivity();
+            UpdateCursor();
+        }
+        if (!trackingMouse_) {
+            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+            trackingMouse_ = TrackMouseEvent(&tme) != FALSE;
+        }
+        return std::nullopt;
+    }
+    case WM_MOUSELEAVE:
+        trackingMouse_ = false;
+        lastMouse_ = POINT{-1, -1};
+        ui_.NotifyMouseLeave();
+        return std::nullopt;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) {
+            SetCursor(cursorHidden_ ? nullptr : LoadCursorW(nullptr, IDC_ARROW));
+            return TRUE;
+        }
+        return std::nullopt;
     case WM_LBUTTONDBLCLK:
-        if (!imguiReady_ || !ImGui::GetIO().WantCaptureMouse) window_.ToggleFullscreen();
+        if (!imguiReady_ || !ImGui::GetIO().WantCaptureMouse) SetFullscreen(!window_.IsFullscreen());
         return 0;
     case WM_SYSKEYDOWN:
         if (wp == VK_RETURN && (lp & (1 << 29))) { // Alt+Entrée
-            window_.ToggleFullscreen();
+            SetFullscreen(!window_.IsFullscreen());
             return 0;
         }
         return std::nullopt;
     case WM_KEYDOWN:
         if (lp & (1 << 30)) return 0; // ignore auto-repeat
-        switch (wp) {
-        case VK_F3: showStats_ = !showStats_; return 0;
-        case VK_F11: window_.ToggleFullscreen(); return 0;
-        case VK_ESCAPE: window_.SetFullscreen(false); return 0;
-        case 'V':
-            vsync_ = !vsync_;
-            log::Info("VSync: {}", vsync_ ? "ON" : "OFF");
-            stats_.Reset();
-            return 0;
-        default: return std::nullopt;
-        }
+        if (imguiReady_ && ImGui::GetIO().WantTextInput) return std::nullopt; // typing in a field
+        if (OnKey(wp)) return 0;
+        return std::nullopt;
     default: return std::nullopt;
     }
+}
+
+void App::UpdateCursor()
+{
+    const bool hide = ui_.CursorHidden();
+    if (hide == cursorHidden_) return;
+    cursorHidden_ = hide;
+    POINT p;
+    RECT rc;
+    GetCursorPos(&p);
+    ScreenToClient(window_.Handle(), &p);
+    GetClientRect(window_.Handle(), &rc);
+    if (PtInRect(&rc, p) && GetForegroundWindow() == window_.Handle()) {
+        SetCursor(hide ? nullptr : LoadCursorW(nullptr, IDC_ARROW));
+    }
+}
+
+void App::ApplyUiActions(const ui::UiActions& a)
+{
+    if (a.toggleFullscreen) SetFullscreen(!window_.IsFullscreen());
+    if (a.videoSourceChanged) {
+        pipeline_.Reconfigure(MakePipelineConfig());
+        stats_.Reset();
+    }
+    if (a.refreshDevices) pipeline_.RequestDeviceRefresh();
+    if (a.settingsChanged) MarkSettingsDirty();
+    if (a.openLogsFolder) {
+        const auto dir = log::LogFilePath().parent_path();
+        ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+    if (a.exportCsv) ExportCsv();
+    if (a.resetStats) stats_.Reset();
 }
 
 void App::Tick(bool force)
@@ -238,7 +374,8 @@ void App::Tick(bool force)
     const int64_t now = time::Now();
     const double sinceRender = time::ToMs(now - lastRenderQpc_);
     if (!newFrame && !force && !resizePending_) {
-        if (streaming && sinceRender < kStallRedrawMs) return;
+        // No new picture: nothing to present, unless the user is interacting with the UI.
+        if (streaming && sinceRender < (ui_.IsInteractive() ? kIdleRedrawMs - 1.0 : kStallRedrawMs)) return;
         if (!streaming && sinceRender < kIdleRedrawMs - 1.0) return;
     }
 
@@ -253,6 +390,7 @@ void App::Tick(bool force)
     }
 
     // 3. Upload + YUV→RGB on the GPU.
+    renderer_.SetColorRange(settings_.colorRange);
     FrameTiming ft;
     bool submitted = false;
     if (newFrame) {
@@ -268,45 +406,51 @@ void App::Tick(bool force)
     }
     if (!streaming && renderer_.HasFrame() && time::ToMs(now - lastFrameQpc_) > 500.0) renderer_.DropFrame();
 
-    // 4. Draw video, then UI on top.
+    // 4. Draw video, then the UI on top (nothing at all when the controls are hidden).
     ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
 
     const bool videoVisible = renderer_.HasFrame();
     renderer_.BeginFrame(videoVisible);
-    renderer_.DrawVideo(ScaleMode::KeepAspect);
+    renderer_.DrawVideo(settings_.stretch ? ScaleMode::Stretch : ScaleMode::KeepAspect);
 
-    if (!videoVisible) ui::DrawStatusScreen(status);
-    if (showStats_) {
-        ui::OverlayInputs in;
-        in.stats = &stats_;
-        in.status = &status;
-        in.capturedFrames = pipeline_.CapturedFrames();
-        in.presentedFrames = presentedFrames_;
-        in.droppedFrames = pipeline_.DroppedFrames();
-        in.corruptFrames = pipeline_.CorruptFrames();
-        in.vsync = vsync_;
-        in.tearingSupported = renderer_.TearingSupported();
-        in.fullscreen = window_.IsFullscreen();
-        in.gpuName = renderer_.AdapterName();
-        overlay_.Draw(in);
-        if (overlay_.ConsumeExportRequest()) ExportCsv();
-        if (overlay_.ConsumeResetRequest()) stats_.Reset();
-    }
+    if (ui_.NeedsDeviceList()) devicesCache_ = pipeline_.Devices();
+    ui::UiFrameInput in;
+    in.device = renderer_.Device();
+    in.status = &status;
+    in.devices = &devicesCache_;
+    in.videoVisible = videoVisible;
+    in.fullscreen = window_.IsFullscreen();
+    in.overlay.stats = &stats_;
+    in.overlay.status = &status;
+    in.overlay.capturedFrames = pipeline_.CapturedFrames();
+    in.overlay.presentedFrames = presentedFrames_;
+    in.overlay.droppedFrames = pipeline_.DroppedFrames();
+    in.overlay.corruptFrames = pipeline_.CorruptFrames();
+    in.overlay.vsync = settings_.vsync;
+    in.overlay.tearingSupported = renderer_.TearingSupported();
+    in.overlay.fullscreen = window_.IsFullscreen();
+    in.overlay.gpuName = renderer_.AdapterName();
+    ui::UiActions actions;
+    ui_.Draw(in, actions);
 
     ImGui::Render();
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
     renderer_.EndFrame();
 
     // 5. Present immediately (tearing allowed when VSync is off).
-    const HRESULT hr = renderer_.Present(vsync_);
+    const HRESULT hr = renderer_.Present(settings_.vsync);
     ft.tPresented = time::Now();
     lastRenderQpc_ = ft.tPresented;
     if (newFrame && submitted) {
         stats_.Add(ft);
         ++presentedFrames_;
     }
+
+    // Everything below happens after Present: it can never delay the picture.
+    ApplyUiActions(actions);
+    UpdateCursor();
 
     uint64_t gpuSeq = 0;
     float gpuMs = 0;
@@ -331,13 +475,13 @@ void App::ExportCsv()
                           st.wMinute, st.wSecond);
     if (stats_.ExportCsv(file)) {
         log::Info("Mesures exportées: {}", Utf8(file.wstring()));
-        overlay_.SetExportResult("Exporté : " + Utf8(file.filename().wstring()));
+        ui_.ShowToast("Mesures exportées : " + Utf8(file.filename().wstring()), ICON_CHECK);
         if (options_.runSeconds <= 0) {
             ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + file.wstring() + L"\"").c_str(), nullptr,
                 SW_SHOWNORMAL);
         }
     } else {
-        overlay_.SetExportResult("Échec de l'export (voir le log)");
+        ui_.ShowToast("Échec de l'export (voir le journal)", ICON_TRIANGLE_EXCLAMATION);
         log::Error("Impossible d'écrire {}", Utf8(file.wstring()));
     }
 }
@@ -346,11 +490,10 @@ void App::LogSummary()
 {
     const size_t n = stats_.Count();
     const PipelineStatus s = pipeline_.Status();
-    auto fmt = [](const StatSummary& x) { return std::format("moy {:.3f} ms | p99 {:.3f} ms | max {:.3f} ms", x.avg, x.p99, x.max); };
-    log::Info("=== Résumé de mesure ({} images affichées) ===", n);
+    auto fmt = [](const StatSummary& x) { return std::format("moy {:.3f} ms | p99 {:.3f} ms | max {:.3f} ms", x.avg, x.p99, x.max); };    log::Info("=== Résumé de mesure ({} images affichées) ===", n);
     log::Info("Carte: {} | mode: {} | décodeur: {} | état: {}", Utf8(s.deviceName), s.mode.Describe(), s.decoder, ToString(s.state));
     log::Info("Capturées: {} | perdues: {} | illisibles: {} | VSync: {} | tearing: {}", pipeline_.CapturedFrames(),
-        pipeline_.DroppedFrames(), pipeline_.CorruptFrames(), vsync_ ? "ON" : "OFF", renderer_.TearingSupported() ? "oui" : "non");
+        pipeline_.DroppedFrames(), pipeline_.CorruptFrames(), settings_.vsync ? "ON" : "OFF", renderer_.TearingSupported() ? "oui" : "non");
     log::Info("Arrivée -> Present : {}", fmt(stats_.ArrivalToPresent(n)));
     log::Info("Arrivée -> décodé  : {}", fmt(stats_.ArrivalToDecoded(n)));
     log::Info("Décodé -> Present  : {}", fmt(stats_.DecodedToPresent(n)));
