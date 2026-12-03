@@ -34,13 +34,19 @@ struct Params {
 static_assert(sizeof(Params) == 64);
 
 constexpr uint32_t kBlock = 8;
-// Among the last 16 frames (a 30 images/s game = 8 copies + 8 new pictures): generation starts
-// with enough of both, and stops when copies vanish (60 images/s) or new pictures do (still
-// image, menu, pause: nothing to interpolate, so no reason to delay anything).
-constexpr int kEnterDups = 5;
+// Among the last 16 frames (30 images/s = 8 copies + 8 new pictures, 24 = ~10 copies,
+// 20 = ~11, 40 = ~5): generation starts with at least 7 copies and 4 new pictures, so games
+// at 40 images/s and more are left alone (a midpoint picture would not make them smoother).
+// It stops when copies get rare (game back to 40-60 images/s) or new pictures do (still image,
+// menu, pause: nothing to interpolate, so no reason to delay anything).
+constexpr int kEnterDups = 7;
 constexpr int kEnterNew = 4;
-constexpr int kLeaveDups = 1;
+constexpr int kLeaveDups = 4;
 constexpr int kLeaveNew = 1;
+// Fast start: the last 8 frames already show a clean "new, copy, new, copy" rhythm (never two
+// new pictures in a row): no need to wait for the full 16-frame window.
+constexpr int kFastWindow = 8;
+constexpr int kFastMin = 3;
 
 uint32_t DivUp(uint32_t a, uint32_t b) { return (a + b - 1) / b; }
 
@@ -145,7 +151,7 @@ void FrameGen::Reset()
     dupHistory_ = 0;
     seen_ = 0;
     active_ = false;
-    for (auto& s : slots_) s.signature.samples.clear();
+    for (auto& s : slots_) s.signature.Clear();
 }
 
 bool FrameGen::EnsureSize(uint32_t width, uint32_t height)
@@ -351,16 +357,20 @@ FrameGen::Output FrameGen::Process(ID3D11Texture2D* frame, ID3D11ShaderResourceV
     // Copy of the newest real picture (the one not shown yet, if any)?
     const int latest = pending_ >= 0 ? pending_ : prev_;
     const bool duplicate = latest >= 0 && signature.Valid() &&
-                           SignatureDifference(signature, slots_[latest].signature) < tuning_.dupThreshold;
+                           ChangedBlocks(signature, slots_[latest].signature, tuning_.dupTolerance) <= tuning_.dupMaxBlocks;
     dupHistory_ = (dupHistory_ << 1) | (duplicate ? 1u : 0u);
     ++seen_;
     const int window = static_cast<int>(std::min<uint64_t>(seen_, 16));
     const int dups = std::popcount(dupHistory_ & 0xFFFFu);
     const int fresh = window - dups;
-    if (!active_ && window >= 16 && dups >= kEnterDups && fresh >= kEnterNew) {
+    const uint32_t freshBits = ~dupHistory_ & 0xFFu; // last 8 frames, 1 = new picture
+    const int fastDups = std::popcount(dupHistory_ & 0xFFu);
+    const bool fastRhythm = seen_ >= kFastWindow && fastDups >= kFastMin && kFastWindow - fastDups >= kFastMin &&
+                            (freshBits & (freshBits >> 1)) == 0;
+    if (!active_ && ((window >= 16 && dups >= kEnterDups && fresh >= kEnterNew) || fastRhythm)) {
         active_ = true;
-        log::Info("Images générées: jeu à 30 images/s détecté, génération active");
-    } else if (active_ && (dups <= kLeaveDups || fresh <= kLeaveNew)) {
+        log::Info("Images générées: jeu à 30 images/s (ou moins) détecté, génération active");
+    } else if (active_ && window >= 16 && (dups <= kLeaveDups || fresh <= kLeaveNew)) { // judged on a full window
         active_ = false;
         log::Info("Images générées: en veille ({})", dups <= kLeaveDups ? "60 images/s" : "image fixe");
     }

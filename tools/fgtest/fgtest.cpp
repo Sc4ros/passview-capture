@@ -108,13 +108,23 @@ std::vector<uint8_t> Render(const Image& bg, const Image& cut, float t, float cu
     return out;
 }
 
+int g_saveK = -1; // savek=N: save the picture generated between game frames N-1 and N
+double g_sigMs = 0;
+int g_sigCount = 0;
+
 pv::FrameSignature Signature(const std::vector<uint8_t>& rgba)
 {
     std::vector<uint8_t> luma(size_t(W) * H);
     for (size_t i = 0; i < luma.size(); ++i)
         luma[i] = uint8_t((rgba[i * 4] * 54 + rgba[i * 4 + 1] * 183 + rgba[i * 4 + 2] * 19) >> 8);
     pv::FrameSignature s;
+    LARGE_INTEGER f, t0, t1;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t0);
     pv::ComputeSignature(luma.data(), W, 1, W, H, s);
+    QueryPerformanceCounter(&t1);
+    g_sigMs += double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(f.QuadPart);
+    ++g_sigCount;
     return s;
 }
 
@@ -239,6 +249,7 @@ int wmain(int argc, wchar_t** argv)
         else if (name == L"radius") t.radius = v;
         else if (name == L"radiusMid") t.radiusMid = v;
         else if (name == L"speed") g_speed = v;
+        else if (name == L"savek") g_saveK = static_cast<int>(v);
         else continue;
         std::printf("reglage %ls = %g\n", name.c_str(), v);
     }
@@ -261,6 +272,7 @@ int wmain(int argc, wchar_t** argv)
     double gpuMsTotal = 0;
     int gpuSamples = 0;
     bool saved = false;
+    int worstK = -1;
     uint64_t seq = 0;
     for (int k = 0; k < frames; ++k) {
         const auto pic = Render(bg, cut, float(k), cutAt);
@@ -304,13 +316,14 @@ int wmain(int argc, wchar_t** argv)
                 sumHud += hud;
                 worst = std::min(worst, g);
                 ++nGen;
-                if (!saved && k == 12) {
+                if (g_saveK >= 0 ? k == g_saveK : g <= worst) { // the worst picture (or savek=N)
                     std::string base = std::string(outDir) + "\\";
                     SavePpm(base + "generated.ppm", shown);
                     SavePpm(base + "truth.ppm", truth);
                     SavePpm(base + "previous.ppm", prev);
                     SavePpm(base + "next.ppm", pic);
                     SavePpm(base + "crossfade.ppm", Blend(prev, pic));
+                    worstK = k;
                     saved = true;
                 }
             } else {
@@ -325,6 +338,9 @@ int wmain(int argc, wchar_t** argv)
         std::printf("  HUD fixe : %.2f dB\n", sumHud / nGen);
     }
     if (gpuSamples) std::printf("  Temps GPU par image generee (copie + pyramide + calcul) : %.2f ms\n", gpuMsTotal / gpuSamples);
+
+    if (saved) std::printf("  Pire image generee (enregistree) : entre les images %d et %d\n", worstK - 1, worstK);
+    if (g_sigCount) std::printf("  Empreinte CPU (avant affichage) : %.3f ms par image\n", g_sigMs / g_sigCount);
 
     // ---- 2. 60 fps game: nothing must be generated, nothing delayed
     fg.Reset();

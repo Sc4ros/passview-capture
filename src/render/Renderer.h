@@ -52,7 +52,7 @@ public:
     ID3D11Texture2D* FrameTexture() const { return hasFrame_ ? frameTex_.Get() : nullptr; }
     uint32_t FrameWidth() const { return frameW_; }
     // Fingerprint of the last submitted frame (frame generation spots repeated pictures with it).
-    void SetSignatureEnabled(bool on) { signatureEnabled_ = on; if (!on) signature_.samples.clear(); }
+    void SetSignatureEnabled(bool on) { signatureEnabled_ = on; if (!on) signature_.Clear(); }
     const FrameSignature& Signature() const { return signature_; }
     uint32_t FrameHeight() const { return frameH_; }
 

@@ -54,9 +54,12 @@ public:
         float radiusMid = 10.0f;  // extra full search at 1/8 resolution (small fast objects), +-80 px
         float badCost = 0.05f;    // block mean luma error considered "not found"
         float cutRatio = 0.35f;   // scene cut when this fraction of blocks is not found
-        float fadeLo = 0.04f;     // per-pixel error where the cross-fade fallback starts
-        float fadeHi = 0.14f;     // ...and fully replaces the warped picture
-        float dupThreshold = 0.001f; // signature difference below which a frame is a copy
+        // Cross-fade fallback where no motion fits (fades, transparency). Kept for clear failures
+        // only: blending the two pictures around a moving object is what draws a double outline.
+        float fadeLo = 0.15f;     // per-pixel error where the cross-fade fallback starts
+        float fadeHi = 0.40f;     // ...and fully replaces the warped picture
+        int dupTolerance = 10;       // a block mean changing by more than this many levels...
+        uint32_t dupMaxBlocks = 1;   // ...in more than this many blocks makes a new picture
     };
     Tuning& TuningParams() { return tuning_; }
 
