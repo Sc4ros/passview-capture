@@ -20,6 +20,12 @@
         "turbojpeg"
       ]
     },
+    {
+      "name": "ncnn",
+      "features": [
+        "vulkan"
+      ]
+    },
     "nanosvg",
     "nlohmann-json"
   ],

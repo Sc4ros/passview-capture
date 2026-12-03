@@ -14,6 +14,8 @@ struct AppOptions {
     bool fullscreen = false;
     bool showStats = false;
     double runSeconds = 0.0; // > 0: measure for N seconds, export CSV, quit (benchmark)
+    // --frame-gen: 0 = saved setting, 1 = off, 2 = Rapide, 3 = Qualité IA (this run only)
+    int frameGen = 0;
 
     // Virtual camera registration, run in a separate (possibly elevated) PassView process.
     enum class CameraCommand { None, Install, Uninstall } cameraCommand = CameraCommand::None;

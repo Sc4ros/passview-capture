@@ -7,6 +7,7 @@
 // picture repeated) and against a plain cross-fade.
 //
 //   fgtest <background.jpg> <cut.jpg> <out-dir>
+//   fgtest pair <dir>      (interpolate dir\previous.ppm and dir\next.ppm into dir\generated.ppm)
 
 #include <windows.h>
 #include <d3d11.h>
@@ -20,6 +21,7 @@
 #include <vector>
 
 #include "render/FrameGen.h"
+#include "render/RifeEngine.h"
 #include "render/FrameSignature.h"
 
 using Microsoft::WRL::ComPtr;
@@ -109,6 +111,8 @@ std::vector<uint8_t> Render(const Image& bg, const Image& cut, float t, float cu
 }
 
 int g_saveK = -1; // savek=N: save the picture generated between game frames N-1 and N
+bool g_rife = false; // rife=1: Qualite IA mode (RIFE), waiting for it on every picture
+float g_rifeWait = 2000.0f; // rifeWait=ms: how long to wait for RIFE (small = test the fallback)
 double g_sigMs = 0;
 int g_sigCount = 0;
 
@@ -204,10 +208,81 @@ struct Gpu {
     }
 };
 
+bool LoadPpm(const std::string& path, std::vector<uint8_t>& rgba, int& w, int& h)
+{
+    FILE* f = nullptr;
+    if (fopen_s(&f, path.c_str(), "rb") || !f) return false;
+    int maxv = 0;
+    const bool ok = std::fscanf(f, "P6 %d %d %d", &w, &h, &maxv) == 3 && maxv == 255 && w > 0 && h > 0;
+    std::fgetc(f);
+    std::vector<uint8_t> rgb(ok ? size_t(w) * h * 3 : 0);
+    const bool read = ok && std::fread(rgb.data(), 1, rgb.size(), f) == rgb.size();
+    std::fclose(f);
+    if (!read) return false;
+    rgba.resize(size_t(w) * h * 4);
+    for (size_t i = 0; i < size_t(w) * h; ++i) {
+        for (int k = 0; k < 3; ++k) rgba[i * 4 + k] = rgb[i * 3 + k];
+        rgba[i * 4 + 3] = 255;
+    }
+    return true;
+}
+
+// Loads RIFE and waits for it (fgtest only: PassView never waits).
+bool StartRife(pv::RifeEngine& rife)
+{
+    rife.Start("");
+    while (rife.GetState() == pv::RifeEngine::State::Loading) Sleep(20);
+    if (!rife.Ready()) {
+        std::printf("RIFE indisponible : %s\n", rife.Description().c_str());
+        return false;
+    }
+    std::printf("RIFE pret sur %s (%.1f ms par image)\n", rife.Description().c_str(), rife.AverageMs());
+    return true;
+}
+
+// fgtest pair <dir> [rife]: interpolates dir\previous.ppm and dir\next.ppm into dir\generated.ppm
+// (or dir\rife_app.ppm with RIFE), to compare with other methods on the same pictures.
+int PairMain(const wchar_t* dirW, bool useRife)
+{
+    char dir[MAX_PATH];
+    WideCharToMultiByte(CP_UTF8, 0, dirW, -1, dir, MAX_PATH, nullptr, nullptr);
+    const std::string base = std::string(dir) + "\\";
+    std::vector<uint8_t> a, b;
+    int wa = 0, ha = 0, wb = 0, hb = 0;
+    if (!LoadPpm(base + "previous.ppm", a, wa, ha) || !LoadPpm(base + "next.ppm", b, wb, hb) || wa != wb || ha != hb) {
+        std::printf("cannot load previous.ppm / next.ppm\n");
+        return 1;
+    }
+    W = wa;
+    H = ha;
+    Gpu gpu;
+    pv::FrameGen fg;
+    if (!gpu.Init() || !fg.Init(gpu.dev.Get(), gpu.ctx.Get())) return 1;
+    ComPtr<ID3D11Texture2D> second;
+    D3D11_TEXTURE2D_DESC td{};
+    gpu.frame->GetDesc(&td);
+    gpu.dev->CreateTexture2D(&td, nullptr, &second);
+    gpu.Upload(a);
+    gpu.ctx->UpdateSubresource(second.Get(), 0, nullptr, b.data(), W * 4, 0);
+    pv::RifeEngine rife;
+    if (useRife) {
+        if (!StartRife(rife)) return 1;
+        fg.SetRife(&rife, true);
+    }
+    ID3D11ShaderResourceView* out = useRife ? fg.InterpolateRifeForTest(gpu.frame.Get(), second.Get(), W, H)
+                                            : fg.InterpolateForTest(gpu.frame.Get(), second.Get(), W, H);
+    if (!out) return 1;
+    const char* name = useRife ? "rife_app.ppm" : "generated.ppm";
+    SavePpm(base + name, gpu.Read(out));
+    std::printf("%s ecrit (%dx%d)\n", name, W, H);
+    return 0;
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv)
 {
+    if ((argc == 3 || argc == 4) && !wcscmp(argv[1], L"pair")) return PairMain(argv[2], argc == 4 && !wcscmp(argv[3], L"rife"));
     if (argc < 4) {
         std::printf("usage: fgtest <background.jpg> <cut.jpg> <out-dir> [w=1920 h=1080 speed=1 ...]\n");
         return 2;
@@ -250,8 +325,17 @@ int wmain(int argc, wchar_t** argv)
         else if (name == L"radiusMid") t.radiusMid = v;
         else if (name == L"speed") g_speed = v;
         else if (name == L"savek") g_saveK = static_cast<int>(v);
+        else if (name == L"rife") g_rife = v != 0;
+        else if (name == L"rifeWait") g_rifeWait = v;
         else continue;
         std::printf("reglage %ls = %g\n", name.c_str(), v);
+    }
+
+    pv::RifeEngine rife;
+    if (g_rife) {
+        if (!StartRife(rife)) return 1;
+        fg.SetRife(&rife, true);
+        fg.TuningParams().rifeWaitMs = g_rifeWait; // default: no real time here, always wait for RIFE
     }
 
     // GPU timing of one interpolation.
@@ -338,6 +422,9 @@ int wmain(int argc, wchar_t** argv)
         std::printf("  HUD fixe : %.2f dB\n", sumHud / nGen);
     }
     if (gpuSamples) std::printf("  Temps GPU par image generee (copie + pyramide + calcul) : %.2f ms\n", gpuMsTotal / gpuSamples);
+    if (g_rife)
+        std::printf("  RIFE : %llu images, %llu en retard (methode rapide)\n", static_cast<unsigned long long>(fg.RifeFrames()),
+            static_cast<unsigned long long>(fg.RifeLate()));
 
     if (saved) std::printf("  Pire image generee (enregistree) : entre les images %d et %d\n", worstK - 1, worstK);
     if (g_sigCount) std::printf("  Empreinte CPU (avant affichage) : %.3f ms par image\n", g_sigMs / g_sigCount);

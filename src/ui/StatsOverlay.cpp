@@ -116,10 +116,19 @@ void StatsOverlay::Draw(const OverlayInputs& in)
         StatRow("Intervalle", st.PresentInterval(kWindow), false);
         Row("Images perdues", "%llu  (illisibles : %llu)", static_cast<unsigned long long>(in.droppedFrames),
             static_cast<unsigned long long>(in.corruptFrames));
-        if (in.frameGen == 2)
-            Row("Images générées", "actives : %llu (+1 image de latence)", static_cast<unsigned long long>(in.generatedFrames));
+        if (in.frameGen == 2 && in.frameGenRife)
+            Row("Images générées", "Qualité IA (RIFE) : %llu (+2 images de latence)", static_cast<unsigned long long>(in.generatedFrames));
+        else if (in.frameGen == 2)
+            Row("Images générées", "Rapide : %llu (+1 image de latence)", static_cast<unsigned long long>(in.generatedFrames));
         else
             Row("Images générées", "%s", in.frameGen == 1 ? "en veille (jeu à plus de 30 i/s ou image fixe)" : "désactivées");
+        if (in.frameGen && in.frameGenQuality) {
+            if (in.rifeState == 2)
+                Row("RIFE", "%.1f ms par image · %llu calculées · %llu en retard", in.rifeMs,
+                    static_cast<unsigned long long>(in.rifeFrames), static_cast<unsigned long long>(in.rifeLate));
+            else
+                Row("RIFE", "%s", in.rifeState == 1 ? "chargement…" : "indisponible (méthode Rapide utilisée)");
+        }
         Row("VSync", "%s", in.vsync ? "ON (touche V)" : (in.tearingSupported ? "OFF, tearing autorisé" : "OFF (tearing non supporté)"));
         Row("Fenêtre", "%s", in.fullscreen ? "plein écran sans bordure" : "fenêtrée");
         Row("GPU", "%s", in.gpuName.c_str());

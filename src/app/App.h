@@ -17,6 +17,7 @@
 #include "pipeline/LatencyStats.h"
 #include "pipeline/VideoPipeline.h"
 #include "render/FrameGen.h"
+#include "render/RifeEngine.h"
 #include "render/Renderer.h"
 #include "ui/UiLayer.h"
 #include "vcam/CameraOutput.h"
@@ -41,6 +42,7 @@ private:
     void UpdateAudio(const PipelineStatus& status);
     void ApplyVolume();
     void SetFrameGen(bool on);
+    void UpdateRife(); // loads RIFE when Qualité IA is chosen, hands it to FrameGen
     // Virtual camera registration runs in a helper process, on a worker thread.
     void StartCameraJob(bool install, bool machine, bool silent);
     void PollCameraJob();
@@ -64,6 +66,7 @@ private:
     ui::UiLayer ui_;
     std::vector<DeviceEntry> devicesCache_;
 
+    RifeEngine rife_; // before frameGen_: FrameGen only points to it
     FrameGen frameGen_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> displaySrv_; // picture on screen (frame generation)
 

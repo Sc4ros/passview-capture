@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <vector>
 
 #include "pipeline/LatencyStats.h"
 #include "render/FrameSignature.h"
@@ -23,6 +24,20 @@ namespace pv {
 // (≈ 17 ms at 60 Hz). That is the price, and it is why this is an option, off by default.
 // When the game already sends 60 different pictures per second, PassView detects it and
 // shows them straight away: nothing is added.
+//
+// Two ways to compute A|B:
+//   Rapide       block matching on the GPU (FrameGen.hlsl), about 3 ms, so A|B is shown as soon as
+//                B arrives (+1 capture frame, about 17 ms).
+//   Qualité IA   RIFE (RifeEngine), a neural network that handles objects passing in front of each
+//                other much better, but needs about 8-10 ms. B arrives, its in-between is computed
+//                while A stays on screen one more frame, then shown one frame later:
+//
+//   arrives:  A   A   B   B   C   C
+//   shown:    ·   ·   A  A|B  B  B|C                (+2 capture frames, about 33 ms)
+//
+//                If RIFE is late for a picture, the fast method fills in for that one picture.
+class RifeEngine;
+
 class FrameGen {
 public:
     struct Output {
@@ -47,6 +62,13 @@ public:
     bool Active() const { return active_; } // a 30 images/s game was detected
     uint64_t Generated() const { return generated_; }
 
+    // "Qualité IA" mode: in-between pictures from RIFE (when the engine is ready; the fast method
+    // otherwise). The engine belongs to the caller and must outlive this object's use of it.
+    void SetRife(RifeEngine* engine, bool quality);
+    bool UsingRife() const { return active_ && pairRife_; } // pictures are being computed by RIFE right now
+    uint64_t RifeFrames() const { return rifeFrames_; }     // in-between pictures made by RIFE
+    uint64_t RifeLate() const { return rifeLate_; }         // ...and those where RIFE was late (fast method used)
+
     // Tuning knobs (exposed for the offline test tool).
     struct Tuning {
         float lambda = 0.0015f;   // smoothness penalty per pixel of vector deviation
@@ -60,6 +82,9 @@ public:
         float fadeHi = 0.40f;     // ...and fully replaces the warped picture
         int dupTolerance = 10;       // a block mean changing by more than this many levels...
         uint32_t dupMaxBlocks = 1;   // ...in more than this many blocks makes a new picture
+        // Qualité IA: how long the in-between may wait for RIFE when it is due. RIFE started a whole
+        // capture frame (~17 ms) earlier, so it is normally done; past this, the fast method fills in.
+        float rifeWaitMs = 6.0f;
     };
     Tuning& TuningParams() { return tuning_; }
 
@@ -67,6 +92,8 @@ public:
     ID3D11ShaderResourceView* InterpolateForTest(ID3D11Texture2D* a, ID3D11Texture2D* b, uint32_t width, uint32_t height);
     // For the test tool: blocks counted as unmatched by the last interpolation (GPU readback).
     uint32_t UnmatchedBlocksForTest(uint32_t* total);
+    // For the test tool: the RIFE in-between of two frames (waits for the engine). Null on failure.
+    ID3D11ShaderResourceView* InterpolateRifeForTest(ID3D11Texture2D* a, ID3D11Texture2D* b, uint32_t width, uint32_t height);
 
 private:
     static constexpr int kLevels = 4;
@@ -77,6 +104,7 @@ private:
         Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> lumaUav[kLevels];
         FrameSignature signature;
         FrameTiming timing;
+        std::vector<uint16_t> low; // RIFE work-size copy (fp16 planes, see RifeEngine::Job), Qualité IA mode only
     };
     struct Grid {
         Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
@@ -85,12 +113,17 @@ private:
 
     bool EnsureSize(uint32_t width, uint32_t height);
     int FreeSlot() const;
-    void StoreFrame(int slot, ID3D11Texture2D* frame, const FrameSignature& sig, const FrameTiming& timing);
+    void StoreFrame(int slot, ID3D11Texture2D* frame, const FrameSignature& sig, const FrameTiming& timing, bool shrink = false);
     void BuildPyramid(Slot& s);
     void Interpolate(const Slot& a, const Slot& b);
     void SetParams(uint32_t srcW, uint32_t srcH, uint32_t gridW, uint32_t gridH, uint32_t parentW, uint32_t parentH,
         uint32_t outW, uint32_t outH, float radius = 0.0f);
     void Unbind();
+    bool EnsureRifeSize();
+    bool Shrink(Slot& s);                 // fills s.low (GPU downscale + readback)
+    void StartRife(int a, int b);         // queues the in-between of slots a and b on the RIFE thread
+    bool FinishRife(const Slot& a, const Slot& b, double waitMs); // waits for RIFE, then draws into outSrv_
+    void SetRifeParams();
 
     ID3D11Device* device_ = nullptr;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
@@ -110,6 +143,23 @@ private:
     Grid smooth_, dense_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> outSrv_;
     Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> outUav_;
+
+    // RIFE (Qualité IA)
+    RifeEngine* rife_ = nullptr;
+    bool quality_ = false;
+    Microsoft::WRL::ComPtr<ID3D11ComputeShader> csRifeDown_, csRifeWarp_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> rifeParams_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> lowTex_, lowStaging_, flowTex_, maskTex_;
+    Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> lowUav_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> flowSrv_, maskSrv_;
+    uint32_t lowW_ = 0, lowH_ = 0;        // RIFE work size of the current picture size (0 = not ready)
+    uint32_t lowForW_ = 0, lowForH_ = 0;  // picture size those resources were made for
+    bool lowFailed_ = false;
+    bool pairRife_ = false;               // the pending pair is computed by RIFE (2-frame schedule)
+    bool midShown_ = false;               // the in-between of (prev_, pending_) was shown (or skipped)
+    uint64_t jobId_ = 0;                  // RIFE job of the pending pair
+    uint64_t nextJobId_ = 1;
+    uint64_t rifeFrames_ = 0, rifeLate_ = 0;
 
     int prev_ = -1;    // last real picture on screen
     int pending_ = -1; // newest real picture, not shown yet

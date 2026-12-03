@@ -72,6 +72,12 @@ AppOptions ParseCommandLine()
             o.pipeline.testMjpeg = true;
         } else if (a == L"--test-mjpeg-noisy") {
             o.pipeline.testMjpegNoisy = true;
+        } else if (a == L"--frame-gen") {
+            const std::wstring v = ToLower(next());
+            if (v == L"off" || v == L"non") o.frameGen = 1;
+            else if (v == L"rapide" || v == L"fast") o.frameGen = 2;
+            else if (v == L"qualite" || v == L"quality" || v == L"rife") o.frameGen = 3;
+            else o.error = "Valeur inconnue pour --frame-gen: " + Utf8(v) + " (off, rapide ou qualite)";
         } else if (a == L"--run-seconds") {
             const std::wstring v = next();
             o.runSeconds = _wtof(v.c_str());
@@ -103,6 +109,9 @@ Usage: PassView.exe [options]
   --vsync                  Active la VSync (désactivée par défaut = latence minimale)
   --fullscreen             Démarre en plein écran
   --stats                  Affiche l'overlay de mesure (F3) dès le démarrage
+  --frame-gen <off|rapide|qualite>
+                           Images générées pour cette fois : désactivées, Rapide (+17 ms)
+                           ou Qualité IA (RIFE, +33 ms)
   --run-seconds <N>        Mesure pendant N secondes, exporte un CSV et quitte
   --test-source <motif>    Remplace la carte par une source de test (développement) :
                            2 = jeu à 30 i/s, 1 = 60 i/s, 2,3 = 24 i/s, fixe = image fixe,

@@ -20,6 +20,7 @@ find_package(imgui CONFIG REQUIRED)
 find_package(libjpeg-turbo CONFIG REQUIRED)
 find_package(NanoSVG CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
+find_package(ncnn CONFIG REQUIRED)
 
 include(cmake/CompileShaders.cmake)
 
@@ -46,10 +47,45 @@ passview_compile_shaders(
              CSSmooth:cs_5_0 CSDense:cs_5_0 CSInterpolate:cs_5_0
     OUT_HEADERS PASSVIEW_FRAMEGEN_SHADER_HEADERS)
 passview_compile_shaders(
+    SOURCE   "${CMAKE_CURRENT_SOURCE_DIR}/src/render/Rife.hlsl"
+    OUTPUT_DIR "${PASSVIEW_SHADER_DIR}"
+    ENTRIES  CSRifeDown:cs_5_0 CSRifeWarp:cs_5_0
+    OUT_HEADERS PASSVIEW_RIFE_SHADER_HEADERS)
+passview_compile_shaders(
     SOURCE   "${CMAKE_CURRENT_SOURCE_DIR}/src/vcam/CameraPack.hlsl"
     OUTPUT_DIR "${PASSVIEW_SHADER_DIR}"
     ENTRIES  CSPackBgr:cs_5_0
     OUT_HEADERS PASSVIEW_CAMERA_SHADER_HEADERS)
+
+# ---------------------------------------------------------------------------------------------
+# RIFE ("Qualité IA" generated frames): ncnn + Vulkan on its own thread. The GLSL of RIFE's custom
+# warp layer is embedded as text (ncnn compiles it at load time), as rife-ncnn-vulkan does.
+set(PASSVIEW_RIFE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/rife")
+set(PASSVIEW_RIFE_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/rife")
+file(MAKE_DIRECTORY "${PASSVIEW_RIFE_GEN_DIR}")
+set(PASSVIEW_RIFE_COMP_HEADERS "")
+foreach(_comp warp warp_pack4)
+    set(_hdr "${PASSVIEW_RIFE_GEN_DIR}/${_comp}.comp.hex.h")
+    add_custom_command(
+        OUTPUT "${_hdr}"
+        COMMAND ${CMAKE_COMMAND} -DSHADER_SRC=${PASSVIEW_RIFE_DIR}/${_comp}.comp -DSHADER_COMP_HEADER=${_hdr}
+                -P "${PASSVIEW_RIFE_DIR}/generate_shader_comp_header.cmake"
+        DEPENDS "${PASSVIEW_RIFE_DIR}/${_comp}.comp" "${PASSVIEW_RIFE_DIR}/generate_shader_comp_header.cmake"
+        WORKING_DIRECTORY "${PASSVIEW_RIFE_GEN_DIR}"
+        COMMENT "RIFE shader ${_comp}.comp"
+        VERBATIM)
+    list(APPEND PASSVIEW_RIFE_COMP_HEADERS "${_hdr}")
+endforeach()
+add_library(passview_rife STATIC
+    src/render/RifeEngine.cpp
+    src/render/RifeEngine.h
+    third_party/rife/rife_warp.cpp
+    third_party/rife/rife_warp.h
+    ${PASSVIEW_RIFE_COMP_HEADERS})
+target_include_directories(passview_rife PRIVATE src "${PASSVIEW_RIFE_DIR}" "${PASSVIEW_RIFE_GEN_DIR}")
+target_compile_definitions(passview_rife PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+target_compile_options(passview_rife PRIVATE /W3 /utf-8 /MP)
+target_link_libraries(passview_rife PUBLIC ncnn)
 
 add_executable(PassView WIN32
     src/main.cpp
@@ -86,6 +122,8 @@ add_executable(PassView WIN32
     src/render/FrameGen.hlsl
     src/render/FrameSignature.cpp
     src/render/FrameSignature.h
+    src/render/Rife.hlsl
+    src/render/RifeModel.rc
     src/render/Renderer.cpp
     src/render/Renderer.h
     src/render/Shaders.hlsl
@@ -120,9 +158,10 @@ add_executable(PassView WIN32
     src/app/PassView.manifest
     ${PASSVIEW_SHADER_HEADERS}
     ${PASSVIEW_FRAMEGEN_SHADER_HEADERS}
+    ${PASSVIEW_RIFE_SHADER_HEADERS}
     ${PASSVIEW_CAMERA_SHADER_HEADERS})
 
-set_source_files_properties(src/render/Shaders.hlsl src/render/FrameGen.hlsl src/vcam/CameraPack.hlsl
+set_source_files_properties(src/render/Shaders.hlsl src/render/FrameGen.hlsl src/render/Rife.hlsl src/vcam/CameraPack.hlsl
     PROPERTIES HEADER_FILE_ONLY TRUE)
 
 target_include_directories(PassView PRIVATE src "${PASSVIEW_SHADER_DIR}")
@@ -143,6 +182,7 @@ target_link_libraries(PassView PRIVATE
     nlohmann_json::nlohmann_json
     $<IF:$<TARGET_EXISTS:libjpeg-turbo::turbojpeg-static>,libjpeg-turbo::turbojpeg-static,libjpeg-turbo::turbojpeg>
     softcam_core
+    passview_rife
     d3d11 dxgi dxguid dwmapi
     mfplat mf mfreadwrite mfuuid
     avrt shlwapi shell32 ole32 winmm windowscodecs cfgmgr32 propsys)
@@ -174,9 +214,10 @@ if(PASSVIEW_BUILD_TOOLS)
 
     # Offline check of frame generation (synthetic 30 fps game, PSNR against the true picture).
     add_executable(fgtest tools/fgtest/fgtest.cpp src/render/FrameGen.cpp src/render/FrameSignature.cpp
-        src/util/HResult.cpp src/util/Log.cpp ${PASSVIEW_FRAMEGEN_SHADER_HEADERS})
+        src/render/RifeModel.rc src/util/HResult.cpp src/util/Log.cpp src/util/Threading.cpp
+        ${PASSVIEW_FRAMEGEN_SHADER_HEADERS} ${PASSVIEW_RIFE_SHADER_HEADERS})
     target_include_directories(fgtest PRIVATE src "${PASSVIEW_SHADER_DIR}")
     target_compile_definitions(fgtest PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
     target_compile_options(fgtest PRIVATE /W4 /permissive- /utf-8 /MP)
-    target_link_libraries(fgtest PRIVATE d3d11 dxgi windowscodecs ole32 shell32)
+    target_link_libraries(fgtest PRIVATE passview_rife d3d11 dxgi windowscodecs ole32 shell32 avrt)
 endif()

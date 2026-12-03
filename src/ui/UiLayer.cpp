@@ -533,7 +533,7 @@ void UiLayer::DrawSettingsPanel(const UiFrameInput& in, UiActions& out)
     ImGui::BeginGroup();
     SettingLabel("Images générées (30 → 60 i/s)",
         "Pour les jeux à 30 images/s : PassView calcule l'image manquante entre deux images du jeu. "
-        "Plus fluide, mais ajoute environ 17 ms de latence (touche G).");
+        "Plus fluide, mais ajoute de la latence (touche G).");
     ImGui::EndGroup();
     {
         const float sw = ImGui::GetFrameHeight() * 0.82f * 1.75f;
@@ -541,6 +541,34 @@ void UiLayer::DrawSettingsPanel(const UiFrameInput& in, UiActions& out)
         if (ToggleSwitch("##framegen", &s.frameGen)) out.frameGenToggled = out.settingsChanged = true;
     }
     if (s.frameGen) {
+        ImGui::Dummy(ImVec2(0, S(2)));
+        int method = s.frameGenQuality ? 1 : 0;
+        if (Segmented("##fgmethod", &method, {"Rapide (+17 ms)", "Qualité IA (+33 ms)"}, full)) {
+            s.frameGenQuality = method == 1;
+            out.frameGenMethodChanged = out.settingsChanged = true;
+        }
+        ImGui::PushFont(nullptr, size::Small);
+        ImGui::PushStyleColor(ImGuiCol_Text, color::TextDim);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + full);
+        ImGui::TextWrapped("%s", s.frameGenQuality
+                                     ? "RIFE, un réseau de neurones : bien moins de débris quand des objets passent "
+                                       "devant le décor. Demande une carte graphique récente."
+                                     : "Calcul classique, très léger. Quelques débris possibles autour des objets rapides.");
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+        ImGui::PopFont();
+        ImGui::Dummy(ImVec2(0, S(2)));
+
+        std::string state;
+        if (s.frameGenQuality && in.rifeState == 3)
+            state = "RIFE indisponible (" + in.rifeInfo + ") : méthode Rapide utilisée.";
+        else if (s.frameGenQuality && in.rifeState == 1)
+            state = "Chargement de RIFE… (méthode Rapide en attendant)";
+        else if (in.frameGenActive)
+            state = in.frameGenRife ? "Actif : une image sur deux est calculée par RIFE sur " + in.rifeInfo + "."
+                                    : "Actif : le jeu envoie 30 images/s, une image sur deux est calculée.";
+        else
+            state = "En veille : rien n'est ajouté (jeu à plus de 30 images/s ou image fixe).";
         const ImVec2 p = ImGui::GetCursorScreenPos();
         const ImVec4 led = in.frameGenActive ? color::Good : color::TextFaint;
         Led(ImGui::GetWindowDrawList(), ImVec2(p.x + S(5), p.y + ImGui::GetTextLineHeight() * 0.5f), S(3.5f), U32(led),
@@ -549,9 +577,7 @@ void UiLayer::DrawSettingsPanel(const UiFrameInput& in, UiActions& out)
         ImGui::PushFont(nullptr, size::Small);
         ImGui::PushStyleColor(ImGuiCol_Text, color::TextDim);
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + full - S(16));
-        ImGui::TextWrapped("%s", in.frameGenActive
-                                     ? "Actif : le jeu envoie 30 images/s, une image sur deux est calculée."
-                                     : "En veille : rien n'est ajouté (jeu à plus de 30 images/s ou image fixe).");
+        ImGui::TextWrapped("%s", state.c_str());
         ImGui::PopTextWrapPos();
         ImGui::PopStyleColor();
         ImGui::PopFont();
@@ -766,7 +792,7 @@ void UiLayer::DrawCameraSection(const UiFrameInput& in, UiActions& out, float fu
         ImGui::BeginGroup();
         SettingLabel("Images générées dans la caméra",
             s.frameGen ? "OBS reçoit aussi les images calculées : 60 images/s fluides pour un jeu à 30 images/s. "
-                         "Le flux de la caméra prend environ 17 ms de retard, ton écran n'est pas touché."
+                         "Le flux de la caméra prend le même retard que l'écran (17 ms, ou 33 ms en Qualité IA)."
                        : "Active d'abord « Images générées » dans Affichage.");
         ImGui::EndGroup();
         if (RightSwitch("##camFrameGen", &s.virtualCamFrameGen, full)) out.settingsChanged = true;

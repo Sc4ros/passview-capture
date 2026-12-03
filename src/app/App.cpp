@@ -51,9 +51,13 @@ int App::Run(const AppOptions& options)
     options_ = options;
     settings_ = LoadSettings();
     // A benchmark run (--run-seconds) must not touch the user's settings.
-    persistSettings_ = options.runSeconds <= 0 && options.pipeline.testPattern.empty();
+    persistSettings_ = options.runSeconds <= 0 && options.pipeline.testPattern.empty() && options.frameGen == 0;
     if (options.vsync) settings_.vsync = true;
     if (options.showStats || options.runSeconds > 0) settings_.showStats = true;
+    if (options.frameGen) {
+        settings_.frameGen = options.frameGen >= 2;
+        if (options.frameGen >= 2) settings_.frameGenQuality = options.frameGen == 3;
+    }
     if (options.runSeconds > 0) settings_.firstRunDone = true;
     ui_.Init(&settings_);
 
@@ -180,6 +184,7 @@ bool App::InitGraphics()
     if (!frameGen_.Init(renderer_.Device(), renderer_.Context()))
         log::Warn("Images générées: initialisation GPU impossible, option sans effet");
     renderer_.SetSignatureEnabled(settings_.frameGen);
+    UpdateRife();
     if (!camera_.InitGpu(renderer_.Device(), renderer_.Context()))
         log::Warn("Caméra virtuelle: initialisation GPU impossible, OBS affichera « Pas de signal »");
     return true;
@@ -278,7 +283,9 @@ bool App::OnKey(WPARAM key)
     case 'G':
         if (ctrl) return false;
         SetFrameGen(!settings_.frameGen);
-        ui_.ShowToast(settings_.frameGen ? "Images générées activées (+17 ms si le jeu est à 30 i/s)" : "Images générées désactivées",
+        ui_.ShowToast(!settings_.frameGen        ? "Images générées désactivées"
+                      : settings_.frameGenQuality ? "Images générées activées, Qualité IA (+33 ms si le jeu est à 30 i/s)"
+                                                  : "Images générées activées (+17 ms si le jeu est à 30 i/s)",
             ICON_FILM);
         MarkSettingsDirty();
         return true;
@@ -419,6 +426,12 @@ void App::ApplyUiActions(const ui::UiActions& a)
     if (a.resetStats) stats_.Reset();
     if (a.volumeChanged) ApplyVolume();
     if (a.frameGenToggled) SetFrameGen(settings_.frameGen);
+    if (a.frameGenMethodChanged) {
+        UpdateRife();
+        displaySrv_.Reset();
+        stats_.Reset(); // the latency changes: start the measurement again
+        log::Info("Images générées: méthode {}", settings_.frameGenQuality ? "Qualité IA (RIFE)" : "Rapide");
+    }
     if (a.audioChanged) audio_.Configure(MakeAudioConfig(pipeline_.Status()));
     if (a.cameraToggled) {
         camera_.SetEnabled(settings_.virtualCamEnabled);
@@ -461,6 +474,14 @@ void App::SetFrameGen(bool on)
     displaySrv_.Reset();
     stats_.Reset(); // the latency changes: start the measurement again
     log::Info("Images générées: {}", on ? "option activée" : "option désactivée");
+    UpdateRife();
+}
+
+void App::UpdateRife()
+{
+    // Loaded the first time Qualité IA is needed, then kept (loading takes a second or two).
+    if (settings_.frameGen && settings_.frameGenQuality) rife_.Start(renderer_.AdapterName());
+    frameGen_.SetRife(&rife_, settings_.frameGenQuality);
 }
 
 void App::ApplyVolume()
@@ -611,7 +632,16 @@ void App::Tick(bool force)
     in.overlay.gpuName = renderer_.AdapterName();
     in.overlay.frameGen = !settings_.frameGen ? 0 : (frameGen_.Active() ? 2 : 1);
     in.overlay.generatedFrames = frameGen_.Generated();
+    in.overlay.frameGenQuality = settings_.frameGenQuality;
+    in.overlay.frameGenRife = frameGen_.UsingRife();
+    in.overlay.rifeState = static_cast<int>(rife_.GetState());
+    in.overlay.rifeMs = rife_.AverageMs();
+    in.overlay.rifeFrames = frameGen_.RifeFrames();
+    in.overlay.rifeLate = frameGen_.RifeLate();
     in.frameGenActive = settings_.frameGen && frameGen_.Active();
+    in.frameGenRife = settings_.frameGen && frameGen_.UsingRife();
+    in.rifeState = in.overlay.rifeState;
+    if (settings_.frameGen && settings_.frameGenQuality) in.rifeInfo = rife_.Description();
     const CameraStatus camStatus = camera_.Status();
     const AudioStatus audioStatus = audio_.Status();
     in.camera = &camStatus;
@@ -695,7 +725,8 @@ void App::LogSummary()
 {
     const size_t n = stats_.Count();
     const PipelineStatus s = pipeline_.Status();
-    auto fmt = [](const StatSummary& x) { return std::format("moy {:.3f} ms | p99 {:.3f} ms | max {:.3f} ms", x.avg, x.p99, x.max); };    log::Info("=== Résumé de mesure ({} images affichées) ===", n);
+    auto fmt = [](const StatSummary& x) { return std::format("moy {:.3f} ms | p99 {:.3f} ms | max {:.3f} ms", x.avg, x.p99, x.max); };
+    log::Info("=== Résumé de mesure ({} images affichées) ===", n);
     log::Info("Carte: {} | mode: {} | décodeur: {} | état: {}", Utf8(s.deviceName), s.mode.Describe(), s.decoder, ToString(s.state));
     log::Info("Capturées: {} | perdues: {} | illisibles: {} | VSync: {} | tearing: {}", pipeline_.CapturedFrames(),
         pipeline_.DroppedFrames(), pipeline_.CorruptFrames(), settings_.vsync ? "ON" : "OFF", renderer_.TearingSupported() ? "oui" : "non");
@@ -705,6 +736,9 @@ void App::LogSummary()
     log::Info("GPU                : {}", fmt(stats_.Gpu(n)));
     log::Info("Carte -> arrivée   : {}  (horodatage de la carte, transfert USB inclus)", fmt(stats_.DeviceToArrival(n)));
     log::Info("Intervalle         : {}", fmt(stats_.PresentInterval(n)));
+    if (settings_.frameGen)
+        log::Info("Images générées    : {} | dont RIFE: {} | RIFE en retard (méthode Rapide): {} | RIFE: {:.1f} ms par image",
+            frameGen_.Generated(), frameGen_.RifeFrames(), frameGen_.RifeLate(), rife_.AverageMs());
 }
 
 } // namespace pv

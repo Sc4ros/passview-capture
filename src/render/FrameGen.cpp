@@ -9,9 +9,12 @@
 #include "CSInterpolate.h"
 #include "CSLumaDown.h"
 #include "CSLumaFromColor.h"
+#include "CSRifeDown.h"
+#include "CSRifeWarp.h"
 #include "CSSearchCoarse.h"
 #include "CSSearchRefine.h"
 #include "CSSmooth.h"
+#include "render/RifeEngine.h"
 #include "util/HResult.h"
 
 using Microsoft::WRL::ComPtr;
@@ -33,6 +36,16 @@ struct Params {
     float fadeHi;
 };
 static_assert(sizeof(Params) == 64);
+
+struct RifeParams {
+    float outSize[2];
+    float invOutSize[2];
+    float lowSize[2];
+    float invLowSize[2];
+    float flowScale[2];
+    float padSize[2]; // RIFE's planes: work size rounded up to multiples of 32
+};
+static_assert(sizeof(RifeParams) == 48);
 
 constexpr uint32_t kBlock = 8;
 // Among the last 16 frames (30 images/s = 8 copies + 8 new pictures, 24 = ~10 copies,
@@ -85,7 +98,8 @@ bool FrameGen::Init(ID3D11Device* device, ID3D11DeviceContext* context)
     if (!cs(g_CSLumaFromColor, sizeof(g_CSLumaFromColor), csLumaColor_) || !cs(g_CSLumaDown, sizeof(g_CSLumaDown), csLumaDown_) ||
         !cs(g_CSSearchCoarse, sizeof(g_CSSearchCoarse), csCoarse_) || !cs(g_CSSearchRefine, sizeof(g_CSSearchRefine), csRefine_) ||
         !cs(g_CSSmooth, sizeof(g_CSSmooth), csSmooth_) || !cs(g_CSDense, sizeof(g_CSDense), csDense_) ||
-        !cs(g_CSInterpolate, sizeof(g_CSInterpolate), csInterp_)) {
+        !cs(g_CSInterpolate, sizeof(g_CSInterpolate), csInterp_) || !cs(g_CSRifeDown, sizeof(g_CSRifeDown), csRifeDown_) ||
+        !cs(g_CSRifeWarp, sizeof(g_CSRifeWarp), csRifeWarp_)) {
         Release();
         return false;
     }
@@ -96,6 +110,8 @@ bool FrameGen::Init(ID3D11Device* device, ID3D11DeviceContext* context)
     cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     cb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     if (FAILED(PV_LOG_IF_FAILED(device->CreateBuffer(&cb, nullptr, &params_)))) return false;
+    cb.ByteWidth = sizeof(RifeParams);
+    if (FAILED(PV_LOG_IF_FAILED(device->CreateBuffer(&cb, nullptr, &rifeParams_)))) return false;
 
     D3D11_SAMPLER_DESC sd{};
     sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -143,6 +159,18 @@ void FrameGen::Release()
     csSmooth_.Reset();
     csDense_.Reset();
     csInterp_.Reset();
+    csRifeDown_.Reset();
+    csRifeWarp_.Reset();
+    rifeParams_.Reset();
+    lowTex_.Reset();
+    lowStaging_.Reset();
+    flowTex_.Reset();
+    maskTex_.Reset();
+    lowUav_.Reset();
+    flowSrv_.Reset();
+    maskSrv_.Reset();
+    lowW_ = lowH_ = lowForW_ = lowForH_ = 0;
+    lowFailed_ = false;
     context_.Reset();
     device_ = nullptr;
     width_ = height_ = 0;
@@ -156,7 +184,21 @@ void FrameGen::Reset()
     dupHistory_ = 0;
     seen_ = 0;
     active_ = false;
-    for (auto& s : slots_) s.signature.Clear();
+    pairRife_ = false;
+    midShown_ = false;
+    jobId_ = 0;
+    for (auto& s : slots_) {
+        s.signature.Clear();
+        s.low.clear();
+    }
+}
+
+void FrameGen::SetRife(RifeEngine* engine, bool quality)
+{
+    if (rife_ == engine && quality_ == quality) return;
+    rife_ = engine;
+    quality_ = quality;
+    Reset();
 }
 
 bool FrameGen::EnsureSize(uint32_t width, uint32_t height)
@@ -341,13 +383,134 @@ int FrameGen::FreeSlot() const
     return 0;
 }
 
-void FrameGen::StoreFrame(int slot, ID3D11Texture2D* frame, const FrameSignature& sig, const FrameTiming& timing)
+void FrameGen::StoreFrame(int slot, ID3D11Texture2D* frame, const FrameSignature& sig, const FrameTiming& timing, bool shrink)
 {
     Slot& s = slots_[slot];
     context_->CopyResource(s.color.Get(), frame);
     s.signature = sig;
     s.timing = timing;
-    BuildPyramid(s);
+    BuildPyramid(s); // also needed in Qualité IA mode: the fast method fills in when RIFE is late
+    s.low.clear();
+    if (shrink) Shrink(s);
+}
+
+bool FrameGen::EnsureRifeSize()
+{
+    if (lowW_ && lowForW_ == width_ && lowForH_ == height_) return true;
+    if (lowFailed_ && lowForW_ == width_ && lowForH_ == height_) return false;
+    lowTex_.Reset();
+    lowStaging_.Reset();
+    flowTex_.Reset();
+    maskTex_.Reset();
+    lowUav_.Reset();
+    flowSrv_.Reset();
+    maskSrv_.Reset();
+    lowW_ = lowH_ = 0;
+    lowForW_ = width_;
+    lowForH_ = height_;
+    lowFailed_ = true;
+    uint32_t w = 0, h = 0;
+    RifeEngine::WorkSize(width_, height_, w, h);
+    // RIFE's own format both ways: fp16 planes stacked vertically (3 for the picture, 4 for the flow).
+    const uint32_t pw = RifeEngine::Padded(w), ph = RifeEngine::Padded(h);
+    if (!MakeTexture(device_, pw, ph * 3, DXGI_FORMAT_R16_FLOAT, D3D11_BIND_UNORDERED_ACCESS, lowTex_, nullptr, &lowUav_) ||
+        !MakeTexture(device_, pw, ph * 4, DXGI_FORMAT_R16_FLOAT, D3D11_BIND_SHADER_RESOURCE, flowTex_, &flowSrv_, nullptr) ||
+        !MakeTexture(device_, pw, ph, DXGI_FORMAT_R16_FLOAT, D3D11_BIND_SHADER_RESOURCE, maskTex_, &maskSrv_, nullptr))
+        return false;
+    D3D11_TEXTURE2D_DESC td{};
+    lowTex_->GetDesc(&td);
+    td.BindFlags = 0;
+    td.Usage = D3D11_USAGE_STAGING;
+    td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(PV_LOG_IF_FAILED(device_->CreateTexture2D(&td, nullptr, &lowStaging_)))) return false;
+    lowW_ = w;
+    lowH_ = h;
+    lowFailed_ = false;
+    log::Info("Images générées (Qualité IA): RIFE travaille en {}x{} pour une image {}x{}", w, h, width_, height_);
+    return true;
+}
+
+void FrameGen::SetRifeParams()
+{
+    RifeParams p{};
+    p.outSize[0] = static_cast<float>(width_);
+    p.outSize[1] = static_cast<float>(height_);
+    p.invOutSize[0] = 1.0f / p.outSize[0];
+    p.invOutSize[1] = 1.0f / p.outSize[1];
+    p.lowSize[0] = static_cast<float>(lowW_);
+    p.lowSize[1] = static_cast<float>(lowH_);
+    p.invLowSize[0] = 1.0f / p.lowSize[0];
+    p.invLowSize[1] = 1.0f / p.lowSize[1];
+    p.flowScale[0] = p.outSize[0] / p.lowSize[0];
+    p.flowScale[1] = p.outSize[1] / p.lowSize[1];
+    p.padSize[0] = static_cast<float>(RifeEngine::Padded(lowW_));
+    p.padSize[1] = static_cast<float>(RifeEngine::Padded(lowH_));
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (SUCCEEDED(context_->Map(rifeParams_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+        std::memcpy(m.pData, &p, sizeof p);
+        context_->Unmap(rifeParams_.Get(), 0);
+    }
+    ID3D11Buffer* cb = rifeParams_.Get();
+    context_->CSSetConstantBuffers(0, 1, &cb);
+    ID3D11SamplerState* smp = sampler_.Get();
+    context_->CSSetSamplers(0, 1, &smp);
+}
+
+bool FrameGen::Shrink(Slot& s)
+{
+    if (!lowW_) return false;
+    context_->CSSetShader(csRifeDown_.Get(), nullptr, 0);
+    SetRifeParams();
+    ID3D11ShaderResourceView* src = s.colorSrv.Get();
+    context_->CSSetShaderResources(0, 1, &src);
+    ID3D11UnorderedAccessView* uav = lowUav_.Get();
+    context_->CSSetUnorderedAccessViews(1, 1, &uav, nullptr);
+    const uint32_t pw = RifeEngine::Padded(lowW_), ph = RifeEngine::Padded(lowH_);
+    context_->Dispatch(DivUp(pw, 8), DivUp(ph, 8), 1);
+    Unbind();
+    context_->CSSetShader(nullptr, nullptr, 0);
+    context_->CopyResource(lowStaging_.Get(), lowTex_.Get());
+    // Waits for the GPU (well under a millisecond: it only has this picture's conversion to finish).
+    // In Qualité IA mode this happens while the previous picture stays on screen anyway.
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (FAILED(context_->Map(lowStaging_.Get(), 0, D3D11_MAP_READ, 0, &m))) return false;
+    s.low.resize(size_t(pw) * ph * 3);
+    for (uint32_t y = 0; y < ph * 3; ++y)
+        std::memcpy(&s.low[size_t(y) * pw], static_cast<const uint8_t*>(m.pData) + size_t(m.RowPitch) * y, size_t(pw) * 2);
+    context_->Unmap(lowStaging_.Get(), 0);
+    return true;
+}
+
+void FrameGen::StartRife(int a, int b)
+{
+    RifeEngine::Job job;
+    job.id = jobId_ = nextJobId_++;
+    job.width = lowW_;
+    job.height = lowH_;
+    job.a = slots_[a].low;
+    job.b = slots_[b].low;
+    rife_->Submit(std::move(job));
+}
+
+bool FrameGen::FinishRife(const Slot& a, const Slot& b, double waitMs)
+{
+    RifeEngine::Result r;
+    const uint32_t pw = RifeEngine::Padded(lowW_), ph = RifeEngine::Padded(lowH_);
+    if (!rife_ || !jobId_ || !rife_->Take(jobId_, r, waitMs) || r.width != lowW_ || r.height != lowH_ ||
+        r.flow.size() != size_t(pw) * ph * 4 || r.mask.size() != size_t(pw) * ph)
+        return false;
+    context_->UpdateSubresource(flowTex_.Get(), 0, nullptr, r.flow.data(), pw * 2, 0);
+    context_->UpdateSubresource(maskTex_.Get(), 0, nullptr, r.mask.data(), pw * 2, 0);
+    context_->CSSetShader(csRifeWarp_.Get(), nullptr, 0);
+    SetRifeParams();
+    ID3D11ShaderResourceView* srvs[4] = {a.colorSrv.Get(), b.colorSrv.Get(), flowSrv_.Get(), maskSrv_.Get()};
+    context_->CSSetShaderResources(0, 4, srvs);
+    ID3D11UnorderedAccessView* out = outUav_.Get();
+    context_->CSSetUnorderedAccessViews(0, 1, &out, nullptr);
+    context_->Dispatch(DivUp(width_, 8), DivUp(height_, 8), 1);
+    Unbind();
+    context_->CSSetShader(nullptr, nullptr, 0);
+    return true;
 }
 
 FrameGen::Output FrameGen::Process(ID3D11Texture2D* frame, ID3D11ShaderResourceView* frameSrv, uint32_t width,
@@ -392,9 +555,25 @@ FrameGen::Output FrameGen::Process(ID3D11Texture2D* frame, ID3D11ShaderResourceV
         out.showsReal = true;
         out.timing = slots_[slot].timing;
     };
+    auto showGenerated = [&] {
+        ++generated_;
+        out.srv = outSrv_.Get();
+        out.generated = true;
+        out.showsReal = false;
+    };
 
     if (duplicate) {
-        if (pending_ >= 0) { // the real picture whose in-between was shown last time
+        if (pending_ >= 0 && prev_ >= 0 && !midShown_) {
+            // Qualité IA: the in-between of (prev_, pending_), computed by RIFE during the last frame.
+            midShown_ = true;
+            if (FinishRife(slots_[prev_], slots_[pending_], tuning_.rifeWaitMs)) {
+                ++rifeFrames_;
+            } else {
+                ++rifeLate_;
+                Interpolate(slots_[prev_], slots_[pending_]);
+            }
+            showGenerated();
+        } else if (pending_ >= 0) { // the real picture whose in-between was shown last time
             showSlot(pending_);
             prev_ = pending_;
             pending_ = -1;
@@ -406,17 +585,24 @@ FrameGen::Output FrameGen::Process(ID3D11Texture2D* frame, ID3D11ShaderResourceV
     }
 
     // A new picture.
+    const bool useRife = active_ && quality_ && rife_ && rife_->Ready() && EnsureRifeSize();
     const int slot = FreeSlot();
-    StoreFrame(slot, frame, signature, timing);
+    StoreFrame(slot, frame, signature, timing, useRife);
+    const bool rifePair = useRife && !slots_[slot].low.empty();
     if (!active_) {
         prev_ = slot;
         pending_ = -1;
         return out; // shown right away: no added latency
     }
-    if (pending_ >= 0) { // two new pictures in a row: catch up, no in-between
+    if (pending_ >= 0) {
+        // The waiting real picture goes on screen now. Fast mode: two new pictures in a row, catch up
+        // without an in-between. Qualité IA: the normal case, start the next in-between.
         showSlot(pending_);
         prev_ = pending_;
         pending_ = slot;
+        pairRife_ = rifePair && !slots_[prev_].low.empty();
+        midShown_ = !pairRife_;
+        if (pairRife_) StartRife(prev_, slot);
         return out;
     }
     if (prev_ < 0) {
@@ -424,12 +610,20 @@ FrameGen::Output FrameGen::Process(ID3D11Texture2D* frame, ID3D11ShaderResourceV
         prev_ = slot;
         return out;
     }
-    Interpolate(slots_[prev_], slots_[slot]);
     pending_ = slot;
-    ++generated_;
-    out.srv = outSrv_.Get();
-    out.generated = true;
-    out.showsReal = false;
+    if (rifePair && !slots_[prev_].low.empty()) {
+        // Qualité IA: the in-between is computed while the previous picture stays one more frame.
+        pairRife_ = true;
+        midShown_ = false;
+        StartRife(prev_, slot);
+        out.srv = slots_[prev_].colorSrv.Get();
+        out.showsReal = false;
+        return out;
+    }
+    pairRife_ = false;
+    midShown_ = true;
+    Interpolate(slots_[prev_], slots_[slot]);
+    showGenerated();
     return out;
 }
 
@@ -450,6 +644,18 @@ uint32_t FrameGen::UnmatchedBlocksForTest(uint32_t* total)
         context_->Unmap(staging.Get(), 0);
     }
     return v;
+}
+
+ID3D11ShaderResourceView* FrameGen::InterpolateRifeForTest(ID3D11Texture2D* a, ID3D11Texture2D* b, uint32_t width, uint32_t height)
+{
+    if (!device_ || !rife_ || !rife_->Ready() || !EnsureSize(width, height) || !EnsureRifeSize()) return nullptr;
+    const FrameTiming t{};
+    StoreFrame(0, a, {}, t, true);
+    StoreFrame(1, b, {}, t, true);
+    StartRife(0, 1);
+    const bool ok = FinishRife(slots_[0], slots_[1], 10000.0);
+    Reset();
+    return ok ? outSrv_.Get() : nullptr;
 }
 
 ID3D11ShaderResourceView* FrameGen::InterpolateForTest(ID3D11Texture2D* a, ID3D11Texture2D* b, uint32_t width, uint32_t height)
