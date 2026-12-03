@@ -59,6 +59,13 @@ public:
     Output Process(ID3D11Texture2D* frame, ID3D11ShaderResourceView* frameSrv, uint32_t width, uint32_t height,
         const FrameSignature& signature, const FrameTiming& timing);
 
+    // With deferred storing on, keeping a copy of the new picture (and preparing it for RIFE, which
+    // waits for the GPU) happens in AfterPresent() instead of in Process() whenever the picture is
+    // not needed on screen right away: the picture shown now reaches Present sooner. AfterPresent()
+    // must then be called after every Process(), before `frame` receives the next picture.
+    void SetDeferredStore(bool on) { deferStore_ = on; }
+    void AfterPresent();
+
     bool Active() const { return active_; } // a 30 images/s game was detected
     uint64_t Generated() const { return generated_; }
 
@@ -114,6 +121,9 @@ private:
     bool EnsureSize(uint32_t width, uint32_t height);
     int FreeSlot() const;
     void StoreFrame(int slot, ID3D11Texture2D* frame, const FrameSignature& sig, const FrameTiming& timing, bool shrink = false);
+    void CopyPicture(int slot, ID3D11Texture2D* frame, bool shrink); // the GPU side of StoreFrame
+    void FlushStore();                    // does a deferred CopyPicture now (the picture is needed now)
+    void QueueRife(int a, int b);         // StartRife, once b is stored
     void BuildPyramid(Slot& s);
     void Interpolate(const Slot& a, const Slot& b);
     void SetParams(uint32_t srcW, uint32_t srcH, uint32_t gridW, uint32_t gridH, uint32_t parentW, uint32_t parentH,
@@ -160,6 +170,15 @@ private:
     uint64_t jobId_ = 0;                  // RIFE job of the pending pair
     uint64_t nextJobId_ = 1;
     uint64_t rifeFrames_ = 0, rifeLate_ = 0;
+
+    struct DeferredStore {
+        int slot = -1;                    // slot waiting for its picture (-1 = none)
+        ID3D11Texture2D* frame = nullptr; // the renderer's texture holding it until the next frame
+        bool shrink = false;
+        int rifeFrom = -1;                // RIFE in-between (rifeFrom, slot) to start once stored
+    };
+    bool deferStore_ = false;
+    DeferredStore deferred_;
 
     int prev_ = -1;    // last real picture on screen
     int pending_ = -1; // newest real picture, not shown yet

@@ -4,6 +4,7 @@
 #include <bit>
 #include <cstring>
 #include <string>
+#include <utility>
 
 #include "CSDense.h"
 #include "CSInterpolate.h"
@@ -187,6 +188,7 @@ void FrameGen::Reset()
     pairRife_ = false;
     midShown_ = false;
     jobId_ = 0;
+    deferred_ = {};
     for (auto& s : slots_) {
         s.signature.Clear();
         s.low.clear();
@@ -386,12 +388,39 @@ int FrameGen::FreeSlot() const
 void FrameGen::StoreFrame(int slot, ID3D11Texture2D* frame, const FrameSignature& sig, const FrameTiming& timing, bool shrink)
 {
     Slot& s = slots_[slot];
-    context_->CopyResource(s.color.Get(), frame);
     s.signature = sig;
     s.timing = timing;
-    BuildPyramid(s); // also needed in Qualité IA mode: the fast method fills in when RIFE is late
     s.low.clear();
+    if (deferStore_) {
+        deferred_ = {slot, frame, shrink, -1};
+        return;
+    }
+    CopyPicture(slot, frame, shrink);
+}
+
+void FrameGen::CopyPicture(int slot, ID3D11Texture2D* frame, bool shrink)
+{
+    Slot& s = slots_[slot];
+    context_->CopyResource(s.color.Get(), frame);
+    BuildPyramid(s); // also needed in Qualité IA mode: the fast method fills in when RIFE is late
     if (shrink) Shrink(s);
+}
+
+void FrameGen::FlushStore()
+{
+    if (deferred_.slot < 0) return;
+    const DeferredStore d = std::exchange(deferred_, DeferredStore{});
+    CopyPicture(d.slot, d.frame, d.shrink);
+    if (d.rifeFrom >= 0) StartRife(d.rifeFrom, d.slot);
+}
+
+void FrameGen::AfterPresent() { FlushStore(); }
+
+void FrameGen::QueueRife(int a, int b)
+{
+    jobId_ = 0; // until started: FinishRife finds no job and the fast method fills in
+    if (deferred_.slot == b) deferred_.rifeFrom = a;
+    else StartRife(a, b);
 }
 
 bool FrameGen::EnsureRifeSize()
@@ -470,8 +499,8 @@ bool FrameGen::Shrink(Slot& s)
     Unbind();
     context_->CSSetShader(nullptr, nullptr, 0);
     context_->CopyResource(lowStaging_.Get(), lowTex_.Get());
-    // Waits for the GPU (well under a millisecond: it only has this picture's conversion to finish).
-    // In Qualité IA mode this happens while the previous picture stays on screen anyway.
+    // Waits for the GPU. In the app this runs after Present (deferred storing), so the picture on
+    // its way to the screen never waits for it.
     D3D11_MAPPED_SUBRESOURCE m{};
     if (FAILED(context_->Map(lowStaging_.Get(), 0, D3D11_MAP_READ, 0, &m))) return false;
     s.low.resize(size_t(pw) * ph * 3);
@@ -483,6 +512,7 @@ bool FrameGen::Shrink(Slot& s)
 
 void FrameGen::StartRife(int a, int b)
 {
+    if (slots_[a].low.empty() || slots_[b].low.empty()) return; // a downscale failed: the fast method fills in
     RifeEngine::Job job;
     job.id = jobId_ = nextJobId_++;
     job.width = lowW_;
@@ -521,6 +551,11 @@ FrameGen::Output FrameGen::Process(ID3D11Texture2D* frame, ID3D11ShaderResourceV
     out.showsReal = true;
     out.timing = timing;
     if (!device_ || !frame || !EnsureSize(width, height)) return out;
+    if (deferred_.slot >= 0) {
+        // AfterPresent() was skipped: `frame` already holds a newer picture, so that one is lost.
+        log::Warn("Images générées: image précédente non conservée, reprise de zéro");
+        Reset();
+    }
 
     // Copy of the newest real picture (the one not shown yet, if any)?
     const int latest = pending_ >= 0 ? pending_ : prev_;
@@ -588,7 +623,9 @@ FrameGen::Output FrameGen::Process(ID3D11Texture2D* frame, ID3D11ShaderResourceV
     const bool useRife = active_ && quality_ && rife_ && rife_->Ready() && EnsureRifeSize();
     const int slot = FreeSlot();
     StoreFrame(slot, frame, signature, timing, useRife);
-    const bool rifePair = useRife && !slots_[slot].low.empty();
+    // (Stored later when deferred: RIFE then starts in AfterPresent, and if the downscale fails there,
+    // no job is started and the fast method fills in.)
+    const bool rifePair = useRife && (deferStore_ || !slots_[slot].low.empty());
     if (!active_) {
         prev_ = slot;
         pending_ = -1;
@@ -602,10 +639,11 @@ FrameGen::Output FrameGen::Process(ID3D11Texture2D* frame, ID3D11ShaderResourceV
         pending_ = slot;
         pairRife_ = rifePair && !slots_[prev_].low.empty();
         midShown_ = !pairRife_;
-        if (pairRife_) StartRife(prev_, slot);
+        if (pairRife_) QueueRife(prev_, slot);
         return out;
     }
     if (prev_ < 0) {
+        FlushStore(); // shown now
         showSlot(slot);
         prev_ = slot;
         return out;
@@ -615,13 +653,14 @@ FrameGen::Output FrameGen::Process(ID3D11Texture2D* frame, ID3D11ShaderResourceV
         // Qualité IA: the in-between is computed while the previous picture stays one more frame.
         pairRife_ = true;
         midShown_ = false;
-        StartRife(prev_, slot);
+        QueueRife(prev_, slot);
         out.srv = slots_[prev_].colorSrv.Get();
         out.showsReal = false;
         return out;
     }
     pairRife_ = false;
     midShown_ = true;
+    FlushStore(); // the in-between needs it now
     Interpolate(slots_[prev_], slots_[slot]);
     showGenerated();
     return out;

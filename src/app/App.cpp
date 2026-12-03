@@ -183,6 +183,7 @@ bool App::InitGraphics()
     InitImGui();
     if (!frameGen_.Init(renderer_.Device(), renderer_.Context()))
         log::Warn("Images générées: initialisation GPU impossible, option sans effet");
+    frameGen_.SetDeferredStore(true); // AfterPresent() below, right after every Present
     renderer_.SetSignatureEnabled(settings_.frameGen);
     UpdateRife();
     if (!camera_.InitGpu(renderer_.Device(), renderer_.Context()))
@@ -677,6 +678,9 @@ void App::Tick(bool force)
     }
 
     // Everything below happens after Present: it can never delay the picture.
+    // First the frame generation's own copy of the new picture (and RIFE's start), before the next
+    // frame can overwrite it.
+    frameGen_.AfterPresent();
     if (newFrame && submitted) {
         // The camera gets the real frame, or (option) exactly what the screen shows: the pack shader
         // reads it right here, before the next frame can overwrite it.
