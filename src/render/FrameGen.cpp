@@ -135,6 +135,7 @@ void FrameGen::Release()
     context_.Reset();
     device_ = nullptr;
     width_ = height_ = 0;
+    failedW_ = failedH_ = 0;
     Reset();
 }
 
@@ -150,6 +151,10 @@ void FrameGen::Reset()
 bool FrameGen::EnsureSize(uint32_t width, uint32_t height)
 {
     if (width == width_ && height == height_ && outSrv_) return true;
+    // Out of video memory or similar: pictures go straight through, once logged; retry on a new size.
+    if (width == failedW_ && height == failedH_) return false;
+    failedW_ = width;
+    failedH_ = height;
     for (auto& s : slots_) s = Slot{};
     for (auto& f : field_) f = Grid{};
     smooth_ = dense_ = Grid{};
@@ -186,6 +191,7 @@ bool FrameGen::EnsureSize(uint32_t width, uint32_t height)
     if (!MakeTexture(device_, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, rw, tex, &outSrv_, &outUav_)) return false;
     width_ = width;
     height_ = height;
+    failedW_ = failedH_ = 0;
     log::Info("Images générées: ressources {}x{} prêtes", width, height);
     return true;
 }

@@ -99,6 +99,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> counterSrv_;
 
     uint32_t width_ = 0, height_ = 0;
+    uint32_t failedW_ = 0, failedH_ = 0; // size whose resources could not be created (not retried)
     uint32_t levelW_[kLevels]{}, levelH_[kLevels]{};
     uint32_t gridW_[kLevels]{}, gridH_[kLevels]{};
     std::array<Slot, 3> slots_;

@@ -26,7 +26,7 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
-constexpr int W = 1920, H = 1080;
+int W = 1920, H = 1080; // picture size: "w=" / "h=" test other card modes
 float g_speed = 1.0f; // motion multiplier (speed=...)
 
 struct Image {
@@ -199,7 +199,7 @@ struct Gpu {
 int wmain(int argc, wchar_t** argv)
 {
     if (argc < 4) {
-        std::printf("usage: fgtest <background.jpg> <cut.jpg> <out-dir>\n");
+        std::printf("usage: fgtest <background.jpg> <cut.jpg> <out-dir> [w=1920 h=1080 speed=1 ...]\n");
         return 2;
     }
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -210,6 +210,12 @@ int wmain(int argc, wchar_t** argv)
     }
     char outDir[MAX_PATH];
     WideCharToMultiByte(CP_UTF8, 0, argv[3], -1, outDir, MAX_PATH, nullptr, nullptr);
+
+    for (int i = 4; i < argc; ++i) { // picture size first: the GPU textures depend on it
+        if (!wcsncmp(argv[i], L"w=", 2)) W = std::max(64, _wtoi(argv[i] + 2));
+        if (!wcsncmp(argv[i], L"h=", 2)) H = std::max(64, _wtoi(argv[i] + 2));
+    }
+    std::printf("Image %dx%d\n", W, H);
 
     Gpu gpu;
     pv::FrameGen fg;
