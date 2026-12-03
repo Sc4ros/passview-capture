@@ -243,6 +243,8 @@ cmake --build --preset release
 .\build\Release\PassView.exe
 ```
 
+With Visual Studio 2026, use the `win64-vs2026` and `release-vs2026` presets instead.
+
 Dependencies (static, through vcpkg): Dear ImGui, libjpeg-turbo, nanosvg, nlohmann-json.
 `tools/camtest` is a small DirectShow client used to check the virtual camera:
 `camtest --list`, `camtest "PassView Camera" 5 out.bmp`.
