@@ -598,6 +598,13 @@ void App::Tick(bool force)
             ft.gpuMs = gpu;
         }
     }
+    // The sound waits for the picture while generated frames hold it back: one capture frame
+    // (Rapide), two with RIFE. Nothing otherwise.
+    {
+        const double fps = status.mode.Fps();
+        const double frameMs = fps > 1.0 ? 1000.0 / fps : 1000.0 / 60.0;
+        audio_.SetDelay(settings_.frameGen && frameGen_.Active() ? (frameGen_.UsingRife() ? 2.0 : 1.0) * frameMs : 0.0);
+    }
     if (!streaming && renderer_.HasFrame() && time::ToMs(now - lastFrameQpc_) > 500.0) {
         renderer_.DropFrame();
         frameGen_.Reset();

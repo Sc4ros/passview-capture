@@ -571,7 +571,7 @@ void UiLayer::DrawSettingsPanel(const UiFrameInput& in, UiActions& out)
     ImGui::BeginGroup();
     SettingLabel("Images générées (30 → 60 i/s)",
         "Pour les jeux à 30 images/s : PassView calcule l'image manquante entre deux images du jeu. "
-        "Plus fluide, mais ajoute de la latence (touche G).");
+        "Plus fluide, mais ajoute de la latence (touche G). Le son est retardé d'autant : il reste synchronisé.");
     ImGui::EndGroup();
     {
         const float sw = ImGui::GetFrameHeight() * 0.82f * 1.75f;

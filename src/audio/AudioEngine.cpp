@@ -28,6 +28,23 @@ constexpr REFERENCE_TIME kRenderBufferHns = 400000;  // 40 ms of room on the out
 constexpr double kPrefillMs = 10.0;                  // silence written at start: no instant underrun
 constexpr double kMaxQueuedMs = 40.0;                // above this, drop samples (clock drift)
 constexpr double kTargetQueuedMs = 20.0;             // ...down to this
+// A new picture delay is reached by playing the sound this much slower or faster (2%: about
+// 1.7 s to add or remove 33 ms, a pitch change too small to notice), never by a gap or a skip.
+constexpr double kEaseRate = 0.02;
+
+// n output frames from `in` (frames 0..inFrames-1 consumed, `available` readable), linear interpolation.
+void Stretch(const float* in, size_t inFrames, size_t available, float* out, size_t n, size_t channels)
+{
+    const double step = static_cast<double>(inFrames) / static_cast<double>(n);
+    for (size_t k = 0; k < n; ++k) {
+        const double pos = k * step;
+        const size_t i = std::min(static_cast<size_t>(pos), available - 1);
+        const size_t j = std::min(i + 1, available - 1);
+        const float f = static_cast<float>(pos - static_cast<double>(i));
+        for (size_t c = 0; c < channels; ++c)
+            out[k * channels + c] = in[i * channels + c] * (1.0f - f) + in[j * channels + c] * f;
+    }
+}
 
 bool IsFloat(const WAVEFORMATEX* f)
 {
@@ -266,6 +283,10 @@ bool AudioEngine::RunStream(const AudioConfig& cfg, uint64_t generation)
     int64_t peakT0 = time::Now();
     const size_t maxQueued = static_cast<size_t>(rate * kMaxQueuedMs / 1000.0);
     const size_t targetQueued = static_cast<size_t>(rate * kTargetQueuedMs / 1000.0);
+    size_t hold = 0; // frames kept back in the queue so the sound waits for the delayed picture
+    size_t settledHold = 0;            // last delay reached (logged once per change)
+    int64_t holdChangedAt = time::Now(); // when the delay asked for last changed
+    size_t lastHoldTarget = 0;
     bool ok = true;
 
     while (!ShouldRestart(generation)) {
@@ -298,25 +319,54 @@ bool AudioEngine::RunStream(const AudioConfig& cfg, uint64_t generation)
         }
         if (FAILED(hr)) break;
 
-        // 2. Keep latency bounded: drop the oldest samples if too much is queued.
+        // 2. Keep latency bounded: drop the oldest samples if too much is queued (beyond the part
+        // held back on purpose for the picture delay).
         UINT32 padding = 0;
         if (FAILED(hr = render->GetCurrentPadding(&padding))) break;
         size_t queuedFrames = (queue.size() - queueHead) / frameBytes;
-        if (padding + queuedFrames > maxQueued) {
-            const size_t drop = std::min(queuedFrames, padding + queuedFrames - targetQueued);
+        const size_t holdTarget = static_cast<size_t>(delayMs_.load() * rate / 1000.0);
+        if (holdTarget != lastHoldTarget) {
+            lastHoldTarget = holdTarget;
+            holdChangedAt = time::Now();
+        }
+        if (!isFloat && hold != holdTarget) {
+            // Integer samples (rare in shared mode): no easing, a short silence or skip instead.
+            if (holdTarget < hold) {
+                const size_t drop = std::min(queuedFrames, hold - holdTarget);
+                queueHead += drop * frameBytes;
+                queuedFrames -= drop;
+            }
+            hold = holdTarget;
+        }
+        if (padding + queuedFrames > maxQueued + hold) {
+            const size_t drop = std::min(queuedFrames, padding + queuedFrames - (targetQueued + hold));
             queueHead += drop * frameBytes;
             queuedFrames -= drop;
         }
 
-        // 3. Feed the output.
+        // 3. Feed the output with everything beyond the held-back part.
         const UINT32 space = renderFrames - padding;
-        const UINT32 n = static_cast<UINT32>(std::min<size_t>(space, queuedFrames));
+        const UINT32 n = static_cast<UINT32>(std::min<size_t>(space, queuedFrames > hold ? queuedFrames - hold : 0));
+        UINT32 written = 0;
         if (n > 0) {
             BYTE* out = nullptr;
             if (FAILED(hr = ren->GetBuffer(n, &out))) break;
-            std::memcpy(out, queue.data() + queueHead, static_cast<size_t>(n) * frameBytes);
+            size_t consumed = n;
+            const size_t ease = std::min<size_t>(holdTarget > hold ? holdTarget - hold : hold - holdTarget,
+                static_cast<size_t>(n * kEaseRate));
+            if (ease > 0) {
+                // Easing toward a new delay: n frames out of fewer (delay grows) or more (delay shrinks).
+                consumed = holdTarget > hold ? n - ease : std::min<size_t>(n + ease, queuedFrames);
+                hold = holdTarget > hold ? hold + ease : hold - (consumed - n);
+                Stretch(reinterpret_cast<const float*>(queue.data() + queueHead), consumed, queuedFrames,
+                    reinterpret_cast<float*>(out), n, channels);
+            } else {
+                std::memcpy(out, queue.data() + queueHead, static_cast<size_t>(n) * frameBytes);
+            }
             if (FAILED(hr = ren->ReleaseBuffer(n, 0))) break;
-            queueHead += static_cast<size_t>(n) * frameBytes;
+            queueHead += consumed * frameBytes;
+            queuedFrames -= consumed;
+            written = n;
         }
         if (queueHead > 0 && queueHead == queue.size()) {
             queue.clear();
@@ -325,7 +375,14 @@ bool AudioEngine::RunStream(const AudioConfig& cfg, uint64_t generation)
             queue.erase(queue.begin(), queue.begin() + static_cast<ptrdiff_t>(queueHead));
             queueHead = 0;
         }
-        bufferedMs_ = (padding + queuedFrames) * 1000.0 / rate;
+        bufferedMs_ = (padding + written + queuedFrames) * 1000.0 / rate;
+        if (hold == holdTarget && hold != settledHold) {
+            settledHold = hold;
+            const double inS = time::ToMs(time::Now() - holdChangedAt) / 1000.0;
+            if (hold) log::Info("Audio: son retardé de {:.1f} ms pour suivre l'image (atteint en {:.1f} s, {:.0f} ms en file)",
+                          hold * 1000.0 / rate, inS, bufferedMs_.load());
+            else log::Info("Audio: son de nouveau sans retard (atteint en {:.1f} s, {:.0f} ms en file)", inS, bufferedMs_.load());
+        }
 
         const int64_t now = time::Now();
         if (time::ToMs(now - peakT0) > 50.0) {
