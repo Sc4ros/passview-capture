@@ -60,6 +60,8 @@ public:
     // Switches device/mode without blocking the caller: the control thread reopens.
     void Reconfigure(const PipelineConfig& config);
     void RequestDeviceRefresh();
+    // Close and reopen the card (after sleep/resume): USB capture often stays silent otherwise.
+    void RequestReopen();
     std::vector<DeviceEntry> Devices() const;
 
     // Auto-reset event signaled whenever a new frame is ready for the renderer.
@@ -92,6 +94,10 @@ private:
     PipelineConfig pendingConfig_;
     std::atomic<bool> reconfigure_{false};
     std::atomic<bool> refreshDevices_{false};
+    std::atomic<bool> reopen_{false};
+    bool quietReopen_ = false;      // keep the "no signal" message while reopening
+    int64_t lastOpenQpc_ = 0;
+    double noSignalRetryMs_ = 0;    // back-off for the no-signal watchdog
     std::thread thread_;
     HANDLE wake_ = nullptr;
     HANDLE frameReady_ = nullptr;

@@ -45,6 +45,7 @@ public:
     void Start(const AudioConfig& config);
     void Stop();
     void Configure(const AudioConfig& config); // restarts the stream only if something changed
+    void Restart();                            // reopen the devices (after sleep/resume)
     void SetVolume(float volume, bool muted);
     AudioStatus Status() const;
 

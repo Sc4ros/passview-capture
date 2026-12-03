@@ -1,6 +1,7 @@
 #include "app/App.h"
 
 #include <avrt.h>
+#include <dbt.h>
 #include <imgui.h>
 #include <imgui_impl_dx11.h>
 #include <imgui_impl_win32.h>
@@ -303,6 +304,26 @@ std::optional<LRESULT> App::OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             Tick(false);
             return 0;
         }
+        return std::nullopt;
+    case WM_POWERBROADCAST:
+        if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND) {
+            // Back from sleep: USB capture and audio endpoints are often stale. Start fresh.
+            log::Info("Sortie de veille : réouverture de la carte et du son");
+            pipeline_.RequestReopen();
+            audio_.Restart();
+            stats_.Reset();
+        }
+        return std::nullopt;
+    case WM_DEVICECHANGE:
+        // A USB device came or went (card replugged, headset...): rescan right away.
+        if (wp == DBT_DEVNODES_CHANGED || wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE) {
+            pipeline_.RequestDeviceRefresh();
+            audioListQpc_ = 0;
+        }
+        return std::nullopt;
+    case WM_DISPLAYCHANGE:
+        window_.RefitFullscreen();
+        resizePending_ = true;
         return std::nullopt;
     case WM_DPICHANGED:
         if (imguiReady_) ApplyDpi(static_cast<float>(HIWORD(wp)) / 96.0f);

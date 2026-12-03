@@ -87,6 +87,12 @@ void AudioEngine::Configure(const AudioConfig& config)
     wake_.notify_all();
 }
 
+void AudioEngine::Restart()
+{
+    ++generation_;
+    wake_.notify_all();
+}
+
 void AudioEngine::SetVolume(float volume, bool muted)
 {
     volume_ = std::clamp(volume, 0.0f, 1.0f);

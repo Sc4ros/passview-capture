@@ -21,6 +21,8 @@ public:
     bool IsFullscreen() const { return fullscreen_; }
     void SetFullscreen(bool on);
     void ToggleFullscreen() { SetFullscreen(!fullscreen_); }
+    // Screen resolution or layout changed: cover the (possibly new) monitor again.
+    void RefitFullscreen();
     float DpiScale() const;
     // Restores a saved windowed position if it is still on a connected monitor.
     void RestorePlacement(int x, int y, int w, int h, bool maximized);

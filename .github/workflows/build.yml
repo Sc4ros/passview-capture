@@ -1,0 +1,74 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write # publish releases on tags
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    env:
+      VCPKG_ROOT: ${{ github.workspace }}\vcpkg
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}\vcpkg-cache,readwrite
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-${{ runner.os }}-
+
+      - name: Set up vcpkg
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force vcpkg-cache | Out-Null
+          git clone https://github.com/microsoft/vcpkg.git "$env:VCPKG_ROOT"
+          & "$env:VCPKG_ROOT\bootstrap-vcpkg.bat" -disableMetrics
+
+      - name: Configure
+        run: cmake --preset win64 -DPASSVIEW_BUILD_TOOLS=OFF
+
+      - name: Build
+        run: cmake --build --preset release
+
+      - name: Package
+        id: package
+        shell: pwsh
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0,7))" }
+          $name = "PassView-$version-win64"
+          $dir = "dist\$name"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item build\Release\PassView.exe, build\Release\PassViewCamera.dll, README.md, LICENSE, THIRD_PARTY_NOTICES.md $dir
+          Compress-Archive -Path "$dir\*" -DestinationPath "dist\$name.zip"
+          "name=$name" >> $env:GITHUB_OUTPUT
+          Get-ChildItem dist
+
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: dist/${{ steps.package.outputs.name }}.zip
+
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/${{ steps.package.outputs.name }}.zip
+          generate_release_notes: true
+          body: |
+            **FR** : décompresse le zip, garde `PassView.exe` et `PassViewCamera.dll` ensemble, lance `PassView.exe`.
+            Dans OBS : Périphérique de capture vidéo → `PassView Camera`, et Capture audio entrant → l'entrée audio de ta carte.
+            Windows SmartScreen : Informations complémentaires → Exécuter quand même (exécutable non signé).
+
+            **EN**: unzip, keep `PassView.exe` and `PassViewCamera.dll` together, run `PassView.exe`.
+            In OBS: Video Capture Device → `PassView Camera`, and Audio Input Capture → your card's audio input.
+            SmartScreen: More info → Run anyway (unsigned executable).

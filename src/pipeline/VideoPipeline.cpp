@@ -140,6 +140,12 @@ void VideoPipeline::RequestDeviceRefresh()
     SetEvent(wake_);
 }
 
+void VideoPipeline::RequestReopen()
+{
+    reopen_ = true;
+    SetEvent(wake_);
+}
+
 std::vector<DeviceEntry> VideoPipeline::Devices() const
 {
     std::lock_guard lock(statusMutex_);
@@ -242,7 +248,8 @@ bool VideoPipeline::TryOpen()
         status_.bestMode = best ? std::optional<VideoMode>(modes[*best]) : std::nullopt;
         status_.decoder.clear();
     }
-    SetState(PipelineState::Opening);
+    if (!quietReopen_) SetState(PipelineState::Opening);
+    lastOpenQpc_ = time::Now();
 
     capture_ = MfCapture::Create();
     captureFailed_ = false;
@@ -300,12 +307,30 @@ void VideoPipeline::Run()
             config_ = pendingConfig_;
             log::Info("Nouvelle configuration vidéo demandée");
         }
+        if (reopen_.exchange(false) && open) {
+            log::Info("Réouverture de la carte demandée (sortie de veille)");
+            CloseCapture();
+            open = false;
+        }
         if (refreshDevices_.exchange(false) && open) {
             std::vector<CaptureDeviceInfo> found;
-            if (SUCCEEDED(EnumerateVideoDevices(found))) PublishDevices(found, false);
+            if (SUCCEEDED(EnumerateVideoDevices(found))) {
+                PublishDevices(found, false);
+                // The open card vanished (unplugged) but Media Foundation stayed quiet: reopen.
+                const std::wstring link = Status().deviceLink;
+                bool present = false;
+                for (const auto& d : found) present |= d.symbolicLink == link;
+                if (!present) {
+                    log::Warn("La carte « {} » a été débranchée", Utf8(Status().deviceName));
+                    CloseCapture();
+                    open = false;
+                    SetState(PipelineState::Searching, "Carte débranchée : rebranche-la, PassView la reprendra tout seul.");
+                }
+            }
         }
         if (!open) {
             open = TryOpen();
+            quietReopen_ = false;
             if (!open) {
                 WaitForSingleObject(wake_, kRetryDelayMs);
                 continue;
@@ -333,7 +358,18 @@ void VideoPipeline::Run()
             SetState(PipelineState::NoSignal,
                 "Pas de signal : allume ta console. Si elle est allumée, vérifie le câble HDMI et désactive HDCP "
                 "dans ses paramètres.");
+            // Watchdog: some cards stop sending frames for good after a resolution switch or a
+            // console restart. Reopen quietly, backing off from 4 s to 30 s.
+            if (noSignalRetryMs_ <= 0) noSignalRetryMs_ = 4000.0;
+            if (sinceLast > noSignalRetryMs_ && time::ToMs(time::Now() - lastOpenQpc_) > noSignalRetryMs_) {
+                log::Info("Aucune image depuis {:.0f} s : réouverture de la carte", sinceLast / 1000.0);
+                noSignalRetryMs_ = std::min(noSignalRetryMs_ * 2.0, 30000.0);
+                CloseCapture();
+                open = false;
+                quietReopen_ = true;
+            }
         } else {
+            noSignalRetryMs_ = 0;
             SetState(PipelineState::Streaming);
         }
     }

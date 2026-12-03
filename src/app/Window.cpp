@@ -136,6 +136,15 @@ void Window::SetFullscreen(bool on)
     log::Info("Plein écran: {}", on ? "oui" : "non");
 }
 
+void Window::RefitFullscreen()
+{
+    if (!fullscreen_ || !hwnd_) return;
+    MONITORINFO mi{sizeof(mi)};
+    GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi);
+    SetWindowPos(hwnd_, nullptr, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
+        mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+}
+
 LRESULT CALLBACK Window::StaticWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     Window* self = nullptr;

@@ -1,26 +1,265 @@
 <p align="center"><img src="assets/brand/horizontal/passview-horizontal-sur-clair.svg" alt="PassView" width="360"></p>
 
-# PassView – zero-latency capture card viewer & virtual camera
+<p align="center">
+<b>Joue sur ta console dans une fenêtre, sans latence ajoutée — et partage le même flux dans OBS.</b><br>
+<i>Play your console in a window with zero added latency — and share the same feed in OBS.</i>
+</p>
 
-> Not related to NirSoft's password-recovery tools of a similar name.
+<p align="center">
+<a href="../../releases/latest">Télécharger / Download</a> ·
+<a href="#français">Français</a> ·
+<a href="#english">English</a>
+</p>
 
-PassView opens a USB (UVC) HDMI capture card **once** and shows it in a window you can play in,
-with the lowest latency possible. It will also expose the same feed as a virtual camera for OBS.
+<p align="center"><img src="docs/images/tour.gif" alt="PassView tour" width="800"></p>
 
-**Status: work in progress (step 1 of 5: capture + low-latency display + measurement overlay).**
-The full README (FR/EN, OBS guide, troubleshooting) comes with step 5.
+> PassView (this project, `passview-capture`) has nothing to do with NirSoft's password-recovery tools of a similar name.
 
-## Build (Windows 10/11 x64)
+---
 
-Requirements: Visual Studio 2022 (or Build Tools) with the C++ workload, CMake ≥ 3.25, and
+## Français
+
+### Ce que fait PassView
+
+Une carte de capture HDMI → USB ne peut être ouverte que par **une seule** application à la fois.
+Si tu veux jouer dessus *et* streamer, il faut choisir… sauf avec PassView :
+
+1. PassView ouvre ta carte **une seule fois** ;
+2. il l'affiche dans une **fenêtre de jeu** (fenêtrée ou plein écran), sans latence ajoutée ;
+3. il envoie la même image à une **caméra virtuelle « PassView Camera »** que tu ajoutes dans OBS, Discord, Teams… ;
+4. il joue le **son** de la carte sur ton casque ou tes haut-parleurs.
+
+Fonctionne avec n'importe quelle console (Xbox, PlayStation, Switch…) et n'importe quelle carte UVC
+(celles qui marchent sans pilote sous Windows), en 1080p60 et au-delà si la carte le permet.
+
+### Points forts
+
+- **Zéro latence ajoutée** : l'image est affichée dès qu'elle arrive (pas de file d'attente, pas de
+  VSync par défaut, flip-model + tearing). Mesuré : **≈ 0,8 ms** entre l'arrivée de l'image et son affichage,
+  caméra virtuelle active. L'overlay F3 montre ce chiffre en direct.
+- **Caméra virtuelle** sans droits administrateur, renommable, avec une image « Pas de signal » quand
+  PassView est fermé. OBS peut être lancé avant ou après PassView.
+- **Son** de la carte avec volume et coupure (touche M), file audio limitée à 40 ms pour rester synchro.
+- **Ça repart tout seul** : carte débranchée/rebranchée, sortie de veille, changement de résolution,
+  console éteinte/rallumée.
+- Interface sobre qui **disparaît** quand tu joues (la souris immobile cache tout).
+
+<p align="center">
+<img src="docs/images/control-bar.png" width="49%" alt="Barre de contrôle">
+<img src="docs/images/latency-overlay.png" width="49%" alt="Overlay de mesure F3">
+</p>
+
+### Installation
+
+1. Télécharge `PassView-vX.Y.Z-win64.zip` dans les [Releases](../../releases/latest).
+2. Décompresse-le où tu veux (par ex. `Documents\PassView`). Garde **`PassView.exe` et
+   `PassViewCamera.dll` dans le même dossier**.
+3. Lance `PassView.exe`. Au premier lancement, Windows SmartScreen peut afficher « Windows a protégé
+   votre ordinateur » (l'exécutable n'est pas signé) : clique sur **Informations complémentaires →
+   Exécuter quand même**.
+4. Branche ta carte : PassView la trouve tout seul. Clique sur **C'est parti** : la caméra virtuelle
+   est installée pour ton compte Windows (aucune fenêtre d'administration).
+
+Configuration requise : Windows 10 ou 11 64 bits, une carte graphique compatible Direct3D 11.
+
+### Raccourcis
+
+| Touche | Action |
+|---|---|
+| F11, double-clic, Alt+Entrée | Plein écran |
+| Échap | Ferme les réglages / quitte le plein écran |
+| M | Couper / rétablir le son |
+| F3 | Mesures de latence |
+| V | VSync (désactivée par défaut = latence minimale) |
+| Ctrl+, | Réglages |
+
+### Guide OBS
+
+**Image**
+
+1. Lance PassView (avant ou après OBS, peu importe).
+2. Dans OBS : **Sources → + → Périphérique de capture vidéo**, nomme-la par ex. « Console ».
+3. **Périphérique : `PassView Camera`** (ou le nom que tu lui as donné dans les réglages).
+4. Laisse la résolution par défaut (1920 × 1080). L'image est en 16:9 avec des bandes noires si ta
+   source a un autre format.
+
+Quand PassView est fermé ou que l'envoi est en pause, OBS affiche une image « PassView — Pas de signal »
+au lieu d'un écran noir figé.
+
+> ⚠️ N'ajoute pas ta carte de capture elle-même dans OBS : elle est déjà ouverte par PassView.
+
+<p align="center"><img src="docs/images/settings-camera.png" width="70%" alt="Réglages de la caméra virtuelle"></p>
+
+**Son**
+
+La caméra virtuelle ne transporte que l'image. Pour le son dans OBS :
+
+1. **Sources → + → Capture audio entrant** (*Audio Input Capture*).
+2. **Périphérique : l'entrée audio de ta carte** (par exemple « Interface audionumérique (…) » ou
+   « Digital Audio Interface (…) »). Plusieurs applications peuvent lire cette entrée en même temps :
+   PassView et OBS ne se gênent pas.
+3. Si le son paraît légèrement en avance sur l'image dans ton stream, règle un décalage dans OBS :
+   **Propriétés audio avancées → Décalage de synchronisation**, essaie 0 à 50 ms.
+4. Pour ne pas entendre le son deux fois, laisse la **Surveillance audio** d'OBS sur
+   « Monitoring désactivé » (c'est PassView qui le joue dans ton casque).
+
+### Réglages
+
+<p align="center">
+<img src="docs/images/settings-video.png" width="49%" alt="Réglages vidéo">
+<img src="docs/images/settings-audio.png" width="49%" alt="Réglages audio">
+</p>
+
+- **Carte de capture / Résolution** : « Automatique » choisit la carte la plus adaptée et son meilleur
+  mode (1080p60 non compressé de préférence).
+- **Plage de couleurs** : si les noirs paraissent gris ou les ombres bouchées, essaie Limitée/Complète.
+- **Audio** : entrée « Automatique » = l'entrée audio qui appartient physiquement à ta carte ;
+  sortie « par défaut » suit Windows quand tu changes de casque.
+- **Caméra virtuelle** : pause, renommage, désinstallation, installation pour tous les comptes
+  (administrateur ; seulement si une application ne voit pas la caméra).
+
+### Dépannage
+
+| Problème | Solution |
+|---|---|
+| « Aucune carte de capture détectée » | Rebranche la carte, de préférence sur un port USB 3 à l'arrière du PC. Évite les hubs. |
+| « Pas de signal » | Allume la console. Vérifie le câble HDMI. **Désactive le HDCP** dans les paramètres de la console (Xbox : Paramètres → Général → Options TV et affichage → Fidélité vidéo et overscan → *Autoriser HDCP* décoché ; PS5 : Paramètres → Système → HDMI → *Activer HDCP* désactivé). |
+| « Carte utilisée par une autre application » | Ferme OBS/Discord/l'appli Caméra s'ils ouvrent la carte directement. Dans OBS, utilise `PassView Camera`, pas la carte. |
+| Pas de `PassView Camera` dans OBS | Réglages → Caméra virtuelle → *Installer*. Redémarre OBS. Si l'application tourne sous un autre compte ou en administrateur : *Installer pour tous les comptes (admin)*. |
+| OBS affiche « Pas de signal » alors que PassView joue | Vérifie que « Envoyer l'image » est activé (bouton caméra de la barre). |
+| Pas de son | Vérifie le réglage Audio. Windows : **Paramètres → Confidentialité et sécurité → Microphone → Autoriser les applications de bureau** doit être activé (l'entrée de la carte est vue comme un micro). |
+| Couleurs délavées / trop contrastées | Réglages → Plage de couleurs. |
+| Image saccadée | Mets la carte en 1080p60 (pas 4K30). Si la carte n'offre que du MJPEG, essaie « Décodeur MJPEG : Media Foundation ». |
+| « Media Foundation n'est pas disponible » | Windows « N » : installe le *Media Feature Pack* (Paramètres → Applications → Fonctionnalités facultatives). |
+
+Fichiers utiles :
+
+- Réglages : `%APPDATA%\PassView\settings.json`
+- Journal : `%APPDATA%\PassView\logs\passview.log` (bouton « Ouvrir le dossier des journaux » dans les réglages)
+- Mesures exportées : `%APPDATA%\PassView\mesures\`
+- Caméra virtuelle (compte courant) : `%LOCALAPPDATA%\PassView\camera\`
+
+### Désinstaller
+
+Réglages → Caméra virtuelle → **Désinstaller la caméra virtuelle**, ferme PassView, puis supprime son
+dossier et `%APPDATA%\PassView`. PassView n'écrit rien d'autre sur ton PC.
+
+### Ligne de commande
+
+```
+PassView.exe [--device <nom>] [--mode 1920x1080@60[:nv12|yuy2|mjpeg]] [--fullscreen] [--vsync] [--stats]
+             [--list-modes] [--run-seconds N] [--mjpeg-decoder turbo|mf]
+             [--camera-install user|machine [nom]] [--camera-uninstall user|machine]
+```
+
+`--run-seconds 10` mesure la latence pendant 10 s, écrit un résumé dans le journal et exporte un CSV.
+
+---
+
+## English
+
+### What PassView does
+
+A USB HDMI capture card can only be opened by **one** application at a time. PassView opens it once and:
+
+- shows it in a **game window** (windowed or fullscreen) with **zero added latency**;
+- sends the same picture to a **virtual camera, "PassView Camera"**, for OBS, Discord, Teams…;
+- plays the card's **audio** on your headset or speakers, with volume and mute.
+
+Works with any console and any UVC (driverless) capture card.
+
+### Highlights
+
+- **No added latency**: each frame is presented as soon as it arrives (no queue, VSync off by default,
+  flip model with tearing). Measured: **≈ 0.8 ms** from frame arrival to present, with the virtual
+  camera running. Press F3 to see it live.
+- **Virtual camera** without admin rights, can be renamed, shows a "No signal" picture when PassView
+  is closed. OBS can be started before or after PassView.
+- **Audio** with a queue capped at 40 ms so it stays in sync.
+- **Recovers by itself**: card unplugged/replugged, sleep/resume, resolution change, console restart.
+- A clean UI that **gets out of the way** while you play.
+
+### Install
+
+1. Download `PassView-vX.Y.Z-win64.zip` from [Releases](../../releases/latest).
+2. Unzip it anywhere and keep **`PassView.exe` and `PassViewCamera.dll` together**.
+3. Run `PassView.exe`. If SmartScreen says "Windows protected your PC" (the exe is not signed), click
+   **More info → Run anyway**.
+4. Plug in your card. Click **C'est parti**: the virtual camera is registered for your Windows account
+   (no UAC prompt).
+
+Requirements: Windows 10/11 x64, a Direct3D 11 GPU. The interface is in French.
+
+### Shortcuts
+
+| Key | Action |
+|---|---|
+| F11, double-click, Alt+Enter | Fullscreen |
+| Esc | Close settings / leave fullscreen |
+| M | Mute / unmute |
+| F3 | Latency overlay |
+| V | VSync (off by default = lowest latency) |
+| Ctrl+, | Settings |
+
+### OBS guide
+
+**Video**: *Sources → + → Video Capture Device* → device **`PassView Camera`** (or the name you set).
+Keep the default 1920 × 1080. Do not add the capture card itself: PassView already has it open.
+When PassView is closed or paused, OBS shows a "PassView — No signal" picture.
+
+**Audio**: the virtual camera carries video only. Add *Sources → + → Audio Input Capture* and pick the
+card's own audio input ("Digital Audio Interface (…)" or similar). Several apps can read it at the same
+time. If the sound is slightly ahead of the picture in your stream, set *Advanced Audio Properties →
+Sync Offset* to 0–50 ms. Leave OBS audio monitoring off (PassView already plays it).
+
+### Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| "No capture card detected" | Replug the card, preferably into a rear USB 3 port, no hub. |
+| "No signal" | Turn the console on, check the HDMI cable, **disable HDCP** in the console settings. |
+| "Card used by another application" | Close any app that opens the card directly. In OBS use `PassView Camera`, not the card. |
+| No `PassView Camera` in OBS | Settings → Virtual camera → *Install*, restart OBS. For apps running as another user or elevated: *Install for all accounts (admin)*. |
+| No sound | Check the Audio settings and *Settings → Privacy & security → Microphone → Let desktop apps access your microphone*. |
+| Washed-out colours | Settings → Colour range. |
+| "Media Foundation is not available" | Windows "N" editions: install the *Media Feature Pack*. |
+
+Settings: `%APPDATA%\PassView\settings.json` · log: `%APPDATA%\PassView\logs\passview.log` ·
+camera DLL: `%LOCALAPPDATA%\PassView\camera\`.
+
+**Uninstall**: Settings → Virtual camera → *Uninstall*, close PassView, delete its folder and
+`%APPDATA%\PassView`.
+
+---
+
+## Build from source
+
+Requirements: Visual Studio 2022 (or Build Tools) with the C++ workload, CMake ≥ 3.25,
 [vcpkg](https://github.com/microsoft/vcpkg) with `VCPKG_ROOT` set.
 
 ```powershell
 cmake --preset win64
 cmake --build --preset release
-.\build\Release\PassView.exe --help
+.\build\Release\PassView.exe
 ```
 
-## License
+Dependencies (static, through vcpkg): Dear ImGui, libjpeg-turbo, nanosvg, nlohmann-json.
+`tools/camtest` is a small DirectShow client used to check the virtual camera:
+`camtest --list`, `camtest "PassView Camera" 5 out.bmp`.
 
-MIT, see [LICENSE](LICENSE).
+### How it works (short)
+
+- **Capture**: Media Foundation Source Reader in asynchronous low-latency mode; NV12/YUY2 frames go
+  straight to the GPU, MJPEG is decoded with libjpeg-turbo.
+- **Display**: Direct3D 11 flip-discard swap chain with tearing and a frame-latency waitable object;
+  YUV → RGB in a pixel shader; presented the moment a frame arrives.
+- **Virtual camera**: a DirectShow source filter (`PassViewCamera.dll`) built on
+  [Softcam](https://github.com/tshino/softcam). After `Present`, a compute shader packs the frame to
+  BGR24; a separate thread reads it back and writes it to shared memory, so the game window never waits.
+  No GPU work at all when no application reads the camera.
+- **Audio**: WASAPI shared mode, event-driven capture → render, queue capped at 40 ms.
+
+## Licence
+
+MIT — see [LICENSE](LICENSE). Third-party components and their licences:
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
