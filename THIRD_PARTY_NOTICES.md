@@ -10,6 +10,11 @@ PassView is MIT-licensed (see `LICENSE`). It includes or links the following com
 | [libjpeg-turbo](https://libjpeg-turbo.org/) | MJPEG decoding | IJG / BSD-3-Clause / zlib | via vcpkg |
 | [nanosvg](https://github.com/memononen/nanosvg) | Logo rendering | zlib | via vcpkg |
 | [nlohmann/json](https://github.com/nlohmann/json) | Settings file | MIT | via vcpkg |
+| [RIFE](https://github.com/hzwer/ECCV2022-RIFE) v4.6 model by hzwer | The network of the "Qualité IA" generated frames, embedded in `PassView.exe` | MIT | `third_party/rife/models/LICENSE` |
+| [rife-ncnn-vulkan](https://github.com/nihui/rife-ncnn-vulkan) by nihui | ncnn version of the RIFE model (`flownet.param` / `flownet.bin`), the `rife.Warp` layer and its shaders, modified | MIT | `third_party/rife/LICENSE` |
+| [ncnn](https://github.com/Tencent/ncnn) by Tencent | Runs RIFE on the GPU through Vulkan (built without OpenMP) | BSD-3-Clause (a few files zlib) | via vcpkg, overlay port `vcpkg-ports/ncnn` |
+| [glslang](https://github.com/KhronosGroup/glslang) by Khronos | Compiles ncnn's GPU shaders (linked by ncnn) | BSD-3-Clause, BSD-2-Clause, MIT, Apache-2.0 | via vcpkg |
+| [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) by Khronos | Vulkan definitions used by ncnn | Apache-2.0 OR MIT | via vcpkg |
 | [Inter](https://github.com/rsms/inter) | UI font | SIL OFL 1.1 | `assets/fonts/Inter-LICENSE.txt` |
 | [Font Awesome 6 Free](https://fontawesome.com) (Solid) | Icons | Font: SIL OFL 1.1 · Icons: CC BY 4.0 | `assets/fonts/FontAwesome-LICENSE.txt` |
 
@@ -22,3 +27,11 @@ PassView is MIT-licensed (see `LICENSE`). It includes or links the following com
 - The shared memory is only held while a stream is active and is released when the streaming thread ends.
 - Default format 1920 × 1080 @ 60 fps; filter and pin names changed.
 - `softcam.h` (the DLL's C API) is not used: PassView calls `softcam::sender` directly.
+
+## Changes made to rife-ncnn-vulkan
+
+- Only the RIFE v4.6 model files are included; the frame interpolation program itself is not used.
+- `rife_warp.cpp` / `rife_warp.h`: the `rife.Warp` layer, renamed `RifeWarp`, without the 8-wide
+  packing path (not in current ncnn) and adapted to the current ncnn API.
+- PassView runs the network only up to its motion vectors and mix mask, at about 960 × 540; its own
+  Direct3D 11 shader (`src/render/Rife.hlsl`) then does RIFE's last step (warp and blend) at full resolution.

@@ -23,7 +23,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: vcpkg-cache
-          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg-ports/**') }}
           restore-keys: vcpkg-${{ runner.os }}-
 
       - name: Set up vcpkg
@@ -48,6 +48,15 @@ jobs:
           $dir = "dist\$name"
           New-Item -ItemType Directory -Force $dir | Out-Null
           Copy-Item build\Release\PassView.exe, build\Release\PassViewCamera.dll, README.md, LICENSE, THIRD_PARTY_NOTICES.md $dir
+          # Licence texts of everything built into PassView.exe (the RIFE model is embedded in it).
+          $lic = New-Item -ItemType Directory -Force "$dir\licences"
+          Copy-Item third_party\softcam\LICENSE "$lic\softcam.txt"
+          Copy-Item third_party\rife\LICENSE "$lic\rife-ncnn-vulkan.txt"
+          Copy-Item third_party\rife\models\LICENSE "$lic\rife-model.txt"
+          Copy-Item assets\fonts\Inter-LICENSE.txt, assets\fonts\FontAwesome-LICENSE.txt $lic
+          foreach ($port in 'imgui', 'libjpeg-turbo', 'nanosvg', 'nlohmann-json', 'ncnn', 'glslang', 'vulkan-headers') {
+            Copy-Item "build\vcpkg_installed\x64-windows-static\share\$port\copyright" "$lic\$port.txt" -ErrorAction Stop
+          }
           Compress-Archive -Path "$dir\*" -DestinationPath "dist\$name.zip"
           "name=$name" >> $env:GITHUB_OUTPUT
           Get-ChildItem dist
