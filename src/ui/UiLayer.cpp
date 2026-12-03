@@ -370,8 +370,8 @@ void UiLayer::DrawControlBar(const UiFrameInput& in, UiActions& out, float alpha
     ImGui::SameLine();
     if (IconButton("##settings", ICON_GEAR, btn, settingsOpen_, "Réglages (Ctrl+,)")) settingsOpen_ = !settingsOpen_;
 
-    barHovered_ = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem |
-                                         ImGuiHoveredFlags_AllowWhenDisabled);
+    // (AllowWhenDisabled is only valid for IsItemHovered: ImGui rejects the whole call with it.)
+    barHovered_ = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
     ImGui::End();
     ImGui::PopStyleColor(2);
     ImGui::PopStyleVar(5);
