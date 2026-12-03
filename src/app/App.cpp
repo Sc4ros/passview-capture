@@ -51,7 +51,7 @@ int App::Run(const AppOptions& options)
     options_ = options;
     settings_ = LoadSettings();
     // A benchmark run (--run-seconds) must not touch the user's settings.
-    persistSettings_ = options.runSeconds <= 0;
+    persistSettings_ = options.runSeconds <= 0 && options.pipeline.testPattern.empty();
     if (options.vsync) settings_.vsync = true;
     if (options.showStats || options.runSeconds > 0) settings_.showStats = true;
     if (options.runSeconds > 0) settings_.firstRunDone = true;
@@ -167,6 +167,9 @@ PipelineConfig App::MakePipelineConfig() const
     }
     if (options_.pipeline.mode) c.mode = options_.pipeline.mode;
     if (options_.pipeline.decodeMjpegWithMediaFoundation) c.decodeMjpegWithMediaFoundation = true;
+    c.testPattern = options_.pipeline.testPattern;
+    c.testMjpeg = options_.pipeline.testMjpeg;
+    c.testMjpegNoisy = options_.pipeline.testMjpegNoisy;
     return c;
 }
 
@@ -433,7 +436,7 @@ void App::ApplyUiActions(const ui::UiActions& a)
 AudioConfig App::MakeAudioConfig(const PipelineStatus& status) const
 {
     AudioConfig c;
-    c.enabled = settings_.audioEnabled && options_.runSeconds <= 0;
+    c.enabled = settings_.audioEnabled && options_.runSeconds <= 0 && options_.pipeline.testPattern.empty();
     c.inputId = settings_.audioInputId;
     c.outputId = settings_.audioOutputId;
     c.videoLink = status.deviceLink;

@@ -6,6 +6,7 @@
 #include <cwchar>
 #include <regex>
 
+#include "capture/TestSource.h"
 #include "util/Strings.h"
 
 namespace pv {
@@ -63,6 +64,14 @@ AppOptions ParseCommandLine()
             const std::wstring v = ToLower(next());
             if (v == L"mf") o.pipeline.decodeMjpegWithMediaFoundation = true;
             else if (v != L"turbo") o.error = "Décodeur inconnu: " + Utf8(v) + " (turbo ou mf)";
+        } else if (a == L"--test-source") {
+            o.pipeline.testPattern = next();
+            std::string why;
+            if (!TestSource::ParsePattern(o.pipeline.testPattern, &why)) o.error = why;
+        } else if (a == L"--test-mjpeg") {
+            o.pipeline.testMjpeg = true;
+        } else if (a == L"--test-mjpeg-noisy") {
+            o.pipeline.testMjpegNoisy = true;
         } else if (a == L"--run-seconds") {
             const std::wstring v = next();
             o.runSeconds = _wtof(v.c_str());
@@ -95,12 +104,17 @@ Usage: PassView.exe [options]
   --fullscreen             Démarre en plein écran
   --stats                  Affiche l'overlay de mesure (F3) dès le démarrage
   --run-seconds <N>        Mesure pendant N secondes, exporte un CSV et quitte
+  --test-source <motif>    Remplace la carte par une source de test (développement) :
+                           2 = jeu à 30 i/s, 1 = 60 i/s, 2,3 = 24 i/s, fixe = image fixe,
+                           segments de 6 s séparés par /  (ex. 2/1/fixe/2,3)
+                           --mode WxH choisit la taille, --test-mjpeg envoie du MJPEG
+                           (--test-mjpeg-noisy : encodeur imparfait)
   --camera-install <user|machine> [nom]
                            Installe la caméra virtuelle (user = sans droits admin)
   --camera-uninstall <user|machine>
                            Désinstalle la caméra virtuelle
 
-Raccourcis : F3 stats · F11 / double-clic plein écran · Échap quitter le plein écran · V VSync
+Raccourcis : F3 stats · F11 / double-clic plein écran · Échap quitter le plein écran · V VSync · G images générées
 )";
 }
 

@@ -72,6 +72,8 @@ add_executable(PassView WIN32
     src/capture/DeviceEnum.h
     src/capture/MfCapture.cpp
     src/capture/MfCapture.h
+    src/capture/TestSource.cpp
+    src/capture/TestSource.h
     src/pipeline/Frames.h
     src/pipeline/LatencyStats.cpp
     src/pipeline/LatencyStats.h

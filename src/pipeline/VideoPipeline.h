@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -10,6 +11,7 @@
 #include <vector>
 
 #include "capture/MfCapture.h"
+#include "capture/TestSource.h"
 #include "pipeline/Frames.h"
 #include "pipeline/MjpegDecoder.h"
 
@@ -29,6 +31,9 @@ struct PipelineConfig {
     std::wstring deviceName;          // fallback when the link changed (other USB port), or --device
     std::optional<ModeRequest> mode;  // empty = best mode
     bool decodeMjpegWithMediaFoundation = false;
+    // --test-source: a synthetic card instead of a real one (see TestSource).
+    std::wstring testPattern;
+    bool testMjpeg = false, testMjpegNoisy = false;
 };
 
 struct PipelineStatus {
@@ -85,6 +90,7 @@ public:
 private:
     void Run();
     bool TryOpen();
+    bool OpenTestSource();
     void CloseCapture();
     void SetState(PipelineState s, std::string message = {});
     void PublishDevices(const std::vector<CaptureDeviceInfo>& found, bool probeAll);
@@ -104,6 +110,7 @@ private:
     std::atomic<bool> stop_{false};
 
     Microsoft::WRL::ComPtr<MfCapture> capture_;
+    std::unique_ptr<TestSource> test_;
     MjpegDecoder decoder_;
     std::atomic<bool> useDecoder_{false};
     LatestSlot<RawFrame> raw_;

@@ -2,12 +2,14 @@
 // the PassView virtual camera without a GUI.
 //
 //   camtest --list                         list DirectShow video capture devices
-//   camtest "PassView" [seconds] [out.bmp]  read frames, report fps, save the last frame
+//   camtest "PassView" [seconds] [out.bmp] [count]  read frames, report fps, save the last frame
+//                                                   (or the last <count> consecutive frames)
 
 #include <baseclasses/streams.h>
 
 #include <cstdio>
 #include <string>
+#include <deque>
 #include <vector>
 
 // The base classes expect these from a filter DLL; this exe registers nothing.
@@ -79,6 +81,10 @@ public:
         const long n = s->GetActualDataLength();
         CAutoLock lock(&dataLock);
         last.assign(p, p + n);
+        if (keep > 1) {
+            history.push_back(last);
+            while (history.size() > keep) history.pop_front();
+        }
         ++frames;
         return S_OK;
     }
@@ -86,6 +92,8 @@ public:
     const CMediaType& Mt() const { return m_mt; }
     CCritSec dataLock;
     std::vector<BYTE> last;
+    std::deque<std::vector<BYTE>> history; // the last `keep` frames, oldest first
+    size_t keep = 1;
     long frames = 0;
 
 private:
@@ -133,6 +141,7 @@ int wmain(int argc, wchar_t** argv)
     const std::wstring want = list ? L"" : argv[1];
     const double seconds = argc > 2 ? _wtof(argv[2]) : 3.0;
     const std::wstring outPath = argc > 3 ? argv[3] : L"camtest.bmp";
+    const size_t keep = argc > 4 ? static_cast<size_t>((std::max)(1, _wtoi(argv[4]))) : 1; // consecutive frames to save
 
     ICreateDevEnum* devEnum = nullptr;
     CoCreateInstance(CLSID_SystemDeviceEnum, nullptr, CLSCTX_INPROC_SERVER, IID_ICreateDevEnum, reinterpret_cast<void**>(&devEnum));
@@ -172,6 +181,7 @@ int wmain(int argc, wchar_t** argv)
     HRESULT hr = S_OK;
     auto* sink = new SinkFilter(&hr);
     sink->AddRef();
+    sink->pin->keep = keep;
     graph->AddFilter(source, L"source");
     graph->AddFilter(sink, L"sink");
     IPin* out = FirstPin(source, PINDIR_OUTPUT);
@@ -194,15 +204,36 @@ int wmain(int argc, wchar_t** argv)
     Sleep(static_cast<DWORD>(seconds * 1000));
     long frames = 0;
     std::vector<BYTE> last;
+    std::deque<std::vector<BYTE>> history;
     {
         CAutoLock lock(&sink->pin->dataLock);
         frames = sink->pin->frames;
         last = sink->pin->last;
+        history = sink->pin->history;
     }
     control->Stop();
     const double elapsed = (GetTickCount() - t0) / 1000.0;
     wprintf(L"Images reçues : %ld en %.1f s (%.1f fps)\n", frames, elapsed, frames / elapsed);
 
+    // With a count: the last N consecutive frames as <out>_000.bmp, _001.bmp... (oldest first).
+    for (size_t i = 0; keep > 1 && i < history.size(); ++i) {
+        std::wstring path = outPath;
+        const size_t dot = path.rfind(L'.');
+        wchar_t suffix[16];
+        swprintf_s(suffix, L"_%03zu", i);
+        path.insert(dot == std::wstring::npos ? path.size() : dot, suffix);
+        BITMAPFILEHEADER fh{};
+        fh.bfType = 0x4D42;
+        fh.bfOffBits = sizeof(fh) + sizeof(BITMAPINFOHEADER);
+        fh.bfSize = fh.bfOffBits + static_cast<DWORD>(history[i].size());
+        if (FILE* f = _wfopen(path.c_str(), L"wb")) {
+            fwrite(&fh, sizeof fh, 1, f);
+            fwrite(&vih.bmiHeader, sizeof(BITMAPINFOHEADER), 1, f);
+            fwrite(history[i].data(), 1, history[i].size(), f);
+            fclose(f);
+        }
+    }
+    if (keep > 1) wprintf(L"%zu images consécutives enregistrées\n", history.size());
     if (!last.empty()) {
         BITMAPFILEHEADER fh{};
         fh.bfType = 0x4D42;

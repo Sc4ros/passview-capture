@@ -175,8 +175,50 @@ void VideoPipeline::PublishDevices(const std::vector<CaptureDeviceInfo>& found, 
     devices_ = std::move(list);
 }
 
+bool VideoPipeline::OpenTestSource()
+{
+    TestSource::Options o;
+    o.pattern = config_.testPattern;
+    if (config_.mode && config_.mode->width && config_.mode->height) {
+        o.width = config_.mode->width;
+        o.height = config_.mode->height;
+    }
+    o.mjpeg = config_.testMjpeg || config_.testMjpegNoisy;
+    o.mjpegNoisy = config_.testMjpegNoisy;
+    VideoMode mode;
+    mode.width = o.width & ~1u;
+    mode.height = o.height & ~1u;
+    mode.fpsNum = 60;
+    mode.fpsDen = 1;
+    mode.format = o.mjpeg ? PixelFormat::MJPEG : PixelFormat::NV12;
+    {
+        std::lock_guard lock(statusMutex_);
+        status_.deviceName = L"Source de test";
+        status_.deviceLink.clear();
+        status_.mode = mode;
+        status_.bestMode = mode;
+        status_.deliveredFormat = mode.format;
+        status_.decoder = o.mjpeg ? "libjpeg-turbo" : "aucun";
+    }
+    lastOpenQpc_ = time::Now();
+    useDecoder_ = o.mjpeg;
+    raw_.Clear();
+    if (o.mjpeg) decoder_.Start(frameReady_);
+    lastFrameQpc_ = time::Now();
+    test_ = std::make_unique<TestSource>();
+    if (!test_->Start(o, this)) {
+        CloseCapture();
+        SetState(PipelineState::Error, "Motif de source de test invalide (voir le journal).");
+        return false;
+    }
+    log::Info("Source de test démarrée: motif « {} »", Utf8(config_.testPattern));
+    capturedAtOpen_ = captured_.load();
+    return true;
+}
+
 bool VideoPipeline::TryOpen()
 {
+    if (!config_.testPattern.empty()) return OpenTestSource();
     std::vector<CaptureDeviceInfo> found;
     if (FAILED(EnumerateVideoDevices(found)) || found.empty()) {
         PublishDevices({}, false);
@@ -288,6 +330,7 @@ void VideoPipeline::CloseCapture()
         capture_->Close();
         capture_.Reset();
     }
+    test_.reset();
     decoder_.Stop();
     useDecoder_ = false;
     raw_.Clear();
