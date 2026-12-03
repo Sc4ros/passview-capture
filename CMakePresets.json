@@ -1,6 +1,10 @@
 {
   "version": 6,
-  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 25,
+    "patch": 0
+  },
   "configurePresets": [
     {
       "name": "win64",
@@ -13,10 +17,29 @@
         "VCPKG_TARGET_TRIPLET": "x64-windows-static",
         "VCPKG_HOST_TRIPLET": "x64-windows-static"
       }
+    },
+    {
+      "name": "win64-vs2026",
+      "inherits": "win64",
+      "displayName": "Windows x64 (Visual Studio 2026, vcpkg static)",
+      "generator": "Visual Studio 18 2026"
     }
   ],
   "buildPresets": [
-    { "name": "release", "configurePreset": "win64", "configuration": "Release" },
-    { "name": "debug", "configurePreset": "win64", "configuration": "Debug" }
+    {
+      "name": "release",
+      "configurePreset": "win64",
+      "configuration": "Release"
+    },
+    {
+      "name": "debug",
+      "configurePreset": "win64",
+      "configuration": "Debug"
+    },
+    {
+      "name": "release-vs2026",
+      "configurePreset": "win64-vs2026",
+      "configuration": "Release"
+    }
   ]
 }

@@ -34,10 +34,10 @@ jobs:
           & "$env:VCPKG_ROOT\bootstrap-vcpkg.bat" -disableMetrics
 
       - name: Configure
-        run: cmake --preset win64 -DPASSVIEW_BUILD_TOOLS=OFF
+        run: cmake --preset win64-vs2026 -DPASSVIEW_BUILD_TOOLS=OFF
 
       - name: Build
-        run: cmake --build --preset release
+        run: cmake --build --preset release-vs2026
 
       - name: Package
         id: package

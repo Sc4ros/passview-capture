@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-<a href="../../releases/latest">Télécharger / Download</a> ·
+<a href="https://github.com/Sc4ros/passview-capture/releases/latest">Télécharger / Download</a> ·
 <a href="#français">Français</a> ·
 <a href="#english">English</a>
 </p>
@@ -51,7 +51,7 @@ Fonctionne avec n'importe quelle console (Xbox, PlayStation, Switch…) et n'imp
 
 ### Installation
 
-1. Télécharge `PassView-vX.Y.Z-win64.zip` dans les [Releases](../../releases/latest).
+1. Télécharge `PassView-vX.Y.Z-win64.zip` dans les [Releases](https://github.com/Sc4ros/passview-capture/releases/latest).
 2. Décompresse-le où tu veux (par ex. `Documents\PassView`). Garde **`PassView.exe` et
    `PassViewCamera.dll` dans le même dossier**.
 3. Lance `PassView.exe`. Au premier lancement, Windows SmartScreen peut afficher « Windows a protégé
@@ -181,7 +181,7 @@ Works with any console and any UVC (driverless) capture card.
 
 ### Install
 
-1. Download `PassView-vX.Y.Z-win64.zip` from [Releases](../../releases/latest).
+1. Download `PassView-vX.Y.Z-win64.zip` from [Releases](https://github.com/Sc4ros/passview-capture/releases/latest).
 2. Unzip it anywhere and keep **`PassView.exe` and `PassViewCamera.dll` together**.
 3. Run `PassView.exe`. If SmartScreen says "Windows protected your PC" (the exe is not signed), click
    **More info → Run anyway**.
@@ -234,7 +234,7 @@ camera DLL: `%LOCALAPPDATA%\PassView\camera\`.
 
 ## Build from source
 
-Requirements: Visual Studio 2022 (or Build Tools) with the C++ workload, CMake ≥ 3.25,
+Requirements: Visual Studio 2022 or 2026 (or Build Tools) with the C++ workload, CMake ≥ 3.25,
 [vcpkg](https://github.com/microsoft/vcpkg) with `VCPKG_ROOT` set.
 
 ```powershell
