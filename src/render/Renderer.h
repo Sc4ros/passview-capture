@@ -9,6 +9,7 @@
 
 #include "config/Settings.h"
 #include "pipeline/Frames.h"
+#include "render/FrameSignature.h"
 
 namespace pv {
 
@@ -48,13 +49,18 @@ public:
     bool HasFrame() const { return hasFrame_; }
     // Current picture as RGBA at native size (input of the virtual camera).
     ID3D11ShaderResourceView* FrameSrv() const { return hasFrame_ ? frameSrv_.Get() : nullptr; }
+    ID3D11Texture2D* FrameTexture() const { return hasFrame_ ? frameTex_.Get() : nullptr; }
     uint32_t FrameWidth() const { return frameW_; }
+    // Fingerprint of the last submitted frame (frame generation spots repeated pictures with it).
+    void SetSignatureEnabled(bool on) { signatureEnabled_ = on; if (!on) signature_.samples.clear(); }
+    const FrameSignature& Signature() const { return signature_; }
     uint32_t FrameHeight() const { return frameH_; }
 
     // Frame order: BeginFrame → (Submit*) → DrawVideo → UI → EndFrame → Present.
     void BeginGpuTimer(uint64_t seq);
     void BeginFrame(bool videoVisible);
-    void DrawVideo(ScaleMode mode);
+    // source: picture to draw instead of the current frame (frame generation), same size.
+    void DrawVideo(ScaleMode mode, ID3D11ShaderResourceView* source = nullptr);
     void EndFrame();
     HRESULT Present(bool vsync);
 
@@ -109,6 +115,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> frameSrv_;
     uint32_t frameW_ = 0, frameH_ = 0;
     bool hasFrame_ = false;
+    bool signatureEnabled_ = false;
+    FrameSignature signature_;
     ColorRangeOverride colorRange_ = ColorRangeOverride::Auto;
     bool FullRange(bool declared) const
     {

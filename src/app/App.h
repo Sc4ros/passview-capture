@@ -16,6 +16,7 @@
 #include "config/Settings.h"
 #include "pipeline/LatencyStats.h"
 #include "pipeline/VideoPipeline.h"
+#include "render/FrameGen.h"
 #include "render/Renderer.h"
 #include "ui/UiLayer.h"
 #include "vcam/CameraOutput.h"
@@ -39,6 +40,7 @@ private:
     AudioConfig MakeAudioConfig(const PipelineStatus& status) const;
     void UpdateAudio(const PipelineStatus& status);
     void ApplyVolume();
+    void SetFrameGen(bool on);
     // Virtual camera registration runs in a helper process, on a worker thread.
     void StartCameraJob(bool install, bool machine, bool silent);
     void PollCameraJob();
@@ -61,6 +63,9 @@ private:
     LatencyStats stats_;
     ui::UiLayer ui_;
     std::vector<DeviceEntry> devicesCache_;
+
+    FrameGen frameGen_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> displaySrv_; // picture on screen (frame generation)
 
     CameraOutput camera_;
     CameraInstallInfo cameraInstall_;

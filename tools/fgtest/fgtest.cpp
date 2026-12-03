@@ -1,0 +1,338 @@
+// fgtest: checks PassView's frame generation without a console.
+//
+// Builds a synthetic "game at 30 images/s" seen through a 60 Hz capture card (every picture
+// sent twice): a photo panning, a textured disc moving the other way, a static HUD, then a
+// scene cut. Runs the real FrameGen on the GPU and compares each generated picture with the
+// true halfway picture (PSNR), against what you would see without generation (the previous
+// picture repeated) and against a plain cross-fade.
+//
+//   fgtest <background.jpg> <cut.jpg> <out-dir>
+
+#include <windows.h>
+#include <d3d11.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "render/FrameGen.h"
+#include "render/FrameSignature.h"
+
+using Microsoft::WRL::ComPtr;
+
+namespace {
+
+constexpr int W = 1920, H = 1080;
+float g_speed = 1.0f; // motion multiplier (speed=...)
+
+struct Image {
+    int w = 0, h = 0;
+    std::vector<float> rgb; // linear-ish 0..1, 3 floats per pixel
+    const float* At(int x, int y) const { return &rgb[(size_t(y) * w + x) * 3]; }
+};
+
+bool LoadImage(const wchar_t* path, Image& img)
+{
+    ComPtr<IWICImagingFactory> f;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f)))) return false;
+    ComPtr<IWICBitmapDecoder> dec;
+    if (FAILED(f->CreateDecoderFromFilename(path, nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &dec))) return false;
+    ComPtr<IWICBitmapFrameDecode> fr;
+    dec->GetFrame(0, &fr);
+    ComPtr<IWICBitmapScaler> sc;
+    f->CreateBitmapScaler(&sc);
+    sc->Initialize(fr.Get(), 2600, 1600, WICBitmapInterpolationModeFant); // room to pan
+    ComPtr<IWICFormatConverter> cv;
+    f->CreateFormatConverter(&cv);
+    cv->Initialize(sc.Get(), GUID_WICPixelFormat24bppRGB, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom);
+    img.w = 2600;
+    img.h = 1600;
+    std::vector<uint8_t> px(size_t(img.w) * img.h * 3);
+    if (FAILED(cv->CopyPixels(nullptr, img.w * 3, static_cast<UINT>(px.size()), px.data()))) return false;
+    img.rgb.resize(px.size());
+    for (size_t i = 0; i < px.size(); ++i) img.rgb[i] = px[i] / 255.0f;
+    return true;
+}
+
+void Bilinear(const Image& img, float x, float y, float out[3])
+{
+    x = std::clamp(x, 0.0f, float(img.w - 1.001f));
+    y = std::clamp(y, 0.0f, float(img.h - 1.001f));
+    const int x0 = int(x), y0 = int(y);
+    const float fx = x - x0, fy = y - y0;
+    const float *a = img.At(x0, y0), *b = img.At(x0 + 1, y0), *c = img.At(x0, y0 + 1), *d = img.At(x0 + 1, y0 + 1);
+    for (int k = 0; k < 3; ++k) out[k] = (a[k] * (1 - fx) + b[k] * fx) * (1 - fy) + (c[k] * (1 - fx) + d[k] * fx) * fy;
+}
+
+// The scene at game time t (in 30 fps frames). Returns RGBA8.
+std::vector<uint8_t> Render(const Image& bg, const Image& cut, float t, float cutAt)
+{
+    std::vector<uint8_t> out(size_t(W) * H * 4);
+    const bool afterCut = t >= cutAt;
+    const Image& back = afterCut ? cut : bg;
+    const float panX = 22.0f * g_speed * t, panY = 7.0f * g_speed * t;            // camera pan, px per game frame
+    const float cx = 1250.0f - 34.0f * g_speed * t, cy = 520.0f + 9.0f * g_speed * t; // object moving the other way
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            float c[3];
+            Bilinear(back, x + 80.0f + panX, y + 60.0f + panY, c);
+            const float dx = x - cx, dy = y - cy;
+            const float r2 = dx * dx + dy * dy;
+            if (!afterCut && r2 < 110.0f * 110.0f) { // textured disc (pattern moves with it)
+                const float u = dx + 300.0f, v = dy + 300.0f;
+                const bool checker = (int(u / 18.0f) + int(v / 18.0f)) & 1;
+                const float shade = 0.55f + 0.45f * std::sin(u * 0.05f) * std::cos(v * 0.07f);
+                c[0] = checker ? 0.9f * shade : 0.2f;
+                c[1] = checker ? 0.3f : 0.7f * shade;
+                c[2] = 0.25f + 0.5f * shade;
+            }
+            // Static HUD: a panel with "text" stripes top-left and a bar at the bottom.
+            if (x > 60 && x < 520 && y > 50 && y < 170) {
+                const bool stroke = ((x / 3) % 5 < 3) && ((y - 50) % 30 < 14) && (x % 47 < 38);
+                c[0] = c[1] = c[2] = stroke ? 0.97f : 0.06f;
+            }
+            if (x > 660 && x < 1260 && y > 990 && y < 1016) {
+                c[0] = x < 1080 ? 0.85f : 0.15f;
+                c[1] = x < 1080 ? 0.2f : 0.15f;
+                c[2] = 0.15f;
+            }
+            uint8_t* p = &out[(size_t(y) * W + x) * 4];
+            for (int k = 0; k < 3; ++k) p[k] = uint8_t(std::clamp(c[k], 0.0f, 1.0f) * 255.0f + 0.5f);
+            p[3] = 255;
+        }
+    }
+    return out;
+}
+
+pv::FrameSignature Signature(const std::vector<uint8_t>& rgba)
+{
+    std::vector<uint8_t> luma(size_t(W) * H);
+    for (size_t i = 0; i < luma.size(); ++i)
+        luma[i] = uint8_t((rgba[i * 4] * 54 + rgba[i * 4 + 1] * 183 + rgba[i * 4 + 2] * 19) >> 8);
+    pv::FrameSignature s;
+    pv::ComputeSignature(luma.data(), W, 1, W, H, s);
+    return s;
+}
+
+double Psnr(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, int x0 = 0, int y0 = 0, int x1 = W, int y1 = H)
+{
+    double se = 0;
+    size_t n = 0;
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x)
+            for (int k = 0; k < 3; ++k) {
+                const double d = double(a[(size_t(y) * W + x) * 4 + k]) - double(b[(size_t(y) * W + x) * 4 + k]);
+                se += d * d;
+                ++n;
+            }
+    const double mse = se / double(n);
+    return mse <= 1e-9 ? 99.0 : 10.0 * std::log10(255.0 * 255.0 / mse);
+}
+
+std::vector<uint8_t> Blend(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b)
+{
+    std::vector<uint8_t> o(a.size());
+    for (size_t i = 0; i < a.size(); ++i) o[i] = uint8_t((int(a[i]) + int(b[i]) + 1) / 2);
+    return o;
+}
+
+void SavePpm(const std::string& path, const std::vector<uint8_t>& rgba)
+{
+    FILE* f = nullptr;
+    if (fopen_s(&f, path.c_str(), "wb") || !f) return;
+    std::fprintf(f, "P6\n%d %d\n255\n", W, H);
+    std::vector<uint8_t> row(size_t(W) * 3);
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x)
+            for (int k = 0; k < 3; ++k) row[size_t(x) * 3 + k] = rgba[(size_t(y) * W + x) * 4 + k];
+        std::fwrite(row.data(), 1, row.size(), f);
+    }
+    std::fclose(f);
+}
+
+struct Gpu {
+    ComPtr<ID3D11Device> dev;
+    ComPtr<ID3D11DeviceContext> ctx;
+    ComPtr<ID3D11Texture2D> frame, staging;
+    ComPtr<ID3D11ShaderResourceView> frameSrv;
+
+    bool Init()
+    {
+        if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &ctx)))
+            return false;
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = W;
+        td.Height = H;
+        td.MipLevels = td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE; // like the renderer's frame
+        if (FAILED(dev->CreateTexture2D(&td, nullptr, &frame))) return false;
+        dev->CreateShaderResourceView(frame.Get(), nullptr, &frameSrv);
+        td.BindFlags = 0;
+        td.Usage = D3D11_USAGE_STAGING;
+        td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        return SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &staging));
+    }
+    void Upload(const std::vector<uint8_t>& rgba) { ctx->UpdateSubresource(frame.Get(), 0, nullptr, rgba.data(), W * 4, 0); }
+    std::vector<uint8_t> Read(ID3D11ShaderResourceView* srv)
+    {
+        ComPtr<ID3D11Resource> res;
+        srv->GetResource(&res);
+        ctx->CopyResource(staging.Get(), res.Get());
+        D3D11_MAPPED_SUBRESOURCE m{};
+        std::vector<uint8_t> out(size_t(W) * H * 4);
+        if (SUCCEEDED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m))) {
+            for (int y = 0; y < H; ++y) memcpy(&out[size_t(y) * W * 4], static_cast<uint8_t*>(m.pData) + size_t(m.RowPitch) * y, W * 4);
+            ctx->Unmap(staging.Get(), 0);
+        }
+        return out;
+    }
+};
+
+} // namespace
+
+int wmain(int argc, wchar_t** argv)
+{
+    if (argc < 4) {
+        std::printf("usage: fgtest <background.jpg> <cut.jpg> <out-dir>\n");
+        return 2;
+    }
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    Image bg, cut;
+    if (!LoadImage(argv[1], bg) || !LoadImage(argv[2], cut)) {
+        std::printf("cannot load images\n");
+        return 1;
+    }
+    char outDir[MAX_PATH];
+    WideCharToMultiByte(CP_UTF8, 0, argv[3], -1, outDir, MAX_PATH, nullptr, nullptr);
+
+    Gpu gpu;
+    pv::FrameGen fg;
+    if (!gpu.Init() || !fg.Init(gpu.dev.Get(), gpu.ctx.Get())) {
+        std::printf("GPU init failed\n");
+        return 1;
+    }
+    // Optional tuning overrides: name=value ...
+    for (int i = 4; i < argc; ++i) {
+        const std::wstring arg = argv[i];
+        const size_t eq = arg.find(L'=');
+        if (eq == std::wstring::npos) continue;
+        const std::wstring name = arg.substr(0, eq);
+        const float v = static_cast<float>(_wtof(arg.c_str() + eq + 1));
+        auto& t = fg.TuningParams();
+        if (name == L"lambda") t.lambda = v;
+        else if (name == L"badCost") t.badCost = v;
+        else if (name == L"cutRatio") t.cutRatio = v;
+        else if (name == L"fadeLo") t.fadeLo = v;
+        else if (name == L"fadeHi") t.fadeHi = v;
+        else if (name == L"radius") t.radius = v;
+        else if (name == L"radiusMid") t.radiusMid = v;
+        else if (name == L"speed") g_speed = v;
+        else continue;
+        std::printf("reglage %ls = %g\n", name.c_str(), v);
+    }
+
+    // GPU timing of one interpolation.
+    ComPtr<ID3D11Query> qd, q0, q1;
+    D3D11_QUERY_DESC d{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+    gpu.dev->CreateQuery(&d, &qd);
+    d.Query = D3D11_QUERY_TIMESTAMP;
+    gpu.dev->CreateQuery(&d, &q0);
+    gpu.dev->CreateQuery(&d, &q1);
+
+    // ---- 1. 30 fps game, every picture twice (+ a scene cut at game frame 16)
+    const int frames = 24;
+    const float cutAt = 16.0f;
+    std::printf("Sequence 30 i/s doublee (coupure de scene a l'image %d):\n  ", int(cutAt));
+    std::string pattern;
+    double sumGen = 0, sumRepeat = 0, sumFade = 0, sumHud = 0, worst = 99;
+    int nGen = 0;
+    double gpuMsTotal = 0;
+    int gpuSamples = 0;
+    bool saved = false;
+    uint64_t seq = 0;
+    for (int k = 0; k < frames; ++k) {
+        const auto pic = Render(bg, cut, float(k), cutAt);
+        const auto sig = Signature(pic);
+        for (int rep = 0; rep < 2; ++rep) {
+            gpu.Upload(pic);
+            pv::FrameTiming t;
+            t.seq = ++seq;
+            t.tArrival = k; // game frame index, to check which picture is shown
+            gpu.ctx->Begin(qd.Get());
+            gpu.ctx->End(q0.Get());
+            const auto out = fg.Process(gpu.frame.Get(), gpu.frameSrv.Get(), W, H, sig, t);
+            gpu.ctx->End(q1.Get());
+            gpu.ctx->End(qd.Get());
+            const auto shown = gpu.Read(out.srv);
+            if (out.generated) {
+                D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
+                UINT64 a = 0, b = 0;
+                while (gpu.ctx->GetData(qd.Get(), &dj, sizeof dj, 0) != S_OK) {}
+                gpu.ctx->GetData(q0.Get(), &a, sizeof a, 0);
+                gpu.ctx->GetData(q1.Get(), &b, sizeof b, 0);
+                if (!dj.Disjoint && dj.Frequency) {
+                    gpuMsTotal += double(b - a) * 1000.0 / double(dj.Frequency);
+                    ++gpuSamples;
+                }
+                uint32_t totalBlocks = 0;
+                const uint32_t bad = fg.UnmatchedBlocksForTest(&totalBlocks);
+                pattern += "G(" + std::to_string(bad * 100 / std::max(1u, totalBlocks)) + "%) ";
+                const bool crossesCut = float(k - 1) < cutAt && float(k) >= cutAt;
+                if (crossesCut) {
+                    std::printf("[coupure: PSNR vs image %d = %.1f dB] ", k, Psnr(shown, pic));
+                    continue;
+                }
+                const auto truth = Render(bg, cut, float(k) - 0.5f, cutAt);
+                const auto prev = Render(bg, cut, float(k - 1), cutAt);
+                const double g = Psnr(shown, truth), r = Psnr(prev, truth), f = Psnr(Blend(prev, pic), truth);
+                const double hud = Psnr(shown, truth, 60, 50, 520, 170);
+                sumGen += g;
+                sumRepeat += r;
+                sumFade += f;
+                sumHud += hud;
+                worst = std::min(worst, g);
+                ++nGen;
+                if (!saved && k == 12) {
+                    std::string base = std::string(outDir) + "\\";
+                    SavePpm(base + "generated.ppm", shown);
+                    SavePpm(base + "truth.ppm", truth);
+                    SavePpm(base + "previous.ppm", prev);
+                    SavePpm(base + "next.ppm", pic);
+                    SavePpm(base + "crossfade.ppm", Blend(prev, pic));
+                    saved = true;
+                }
+            } else {
+                pattern += out.showsReal ? ("R" + std::to_string(out.timing.tArrival) + " ") : "= ";
+            }
+        }
+    }
+    std::printf("\n  Affichage : %s\n", pattern.c_str());
+    if (nGen) {
+        std::printf("  Images generees : %d, PSNR moyen %.2f dB (pire %.2f)\n", nGen, sumGen / nGen, worst);
+        std::printf("  Sans generation (image repetee) : %.2f dB | fondu simple : %.2f dB\n", sumRepeat / nGen, sumFade / nGen);
+        std::printf("  HUD fixe : %.2f dB\n", sumHud / nGen);
+    }
+    if (gpuSamples) std::printf("  Temps GPU par image generee (copie + pyramide + calcul) : %.2f ms\n", gpuMsTotal / gpuSamples);
+
+    // ---- 2. 60 fps game: nothing must be generated, nothing delayed
+    fg.Reset();
+    std::string pattern60;
+    for (int k = 0; k < 16; ++k) {
+        const auto pic = Render(bg, cut, float(k) * 0.5f, 1e9f);
+        gpu.Upload(pic);
+        pv::FrameTiming t;
+        t.tArrival = k;
+        const auto out = fg.Process(gpu.frame.Get(), gpu.frameSrv.Get(), W, H, Signature(pic), t);
+        pattern60 += out.generated ? "G " : (out.showsReal && out.srv == gpu.frameSrv.Get() ? "direct " : "? ");
+    }
+    std::printf("Sequence 60 i/s : %s\n", pattern60.c_str());
+    std::printf("Generation active a la fin : %s\n", fg.Active() ? "oui (ERREUR)" : "non (correct)");
+    CoUninitialize();
+    return 0;
+}

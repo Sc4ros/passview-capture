@@ -174,6 +174,9 @@ bool App::InitGraphics()
 {
     if (FAILED(renderer_.Init(window_.Handle()))) return false;
     InitImGui();
+    if (!frameGen_.Init(renderer_.Device(), renderer_.Context()))
+        log::Warn("Images générées: initialisation GPU impossible, option sans effet");
+    renderer_.SetSignatureEnabled(settings_.frameGen);
     if (!camera_.InitGpu(renderer_.Device(), renderer_.Context()))
         log::Warn("Caméra virtuelle: initialisation GPU impossible, OBS affichera « Pas de signal »");
     return true;
@@ -182,6 +185,8 @@ bool App::InitGraphics()
 void App::ShutdownGraphics()
 {
     camera_.ReleaseGpu();
+    displaySrv_.Reset();
+    frameGen_.Release();
     ui_.ReleaseGpu();
     if (imguiReady_) {
         ImGui_ImplDX11_Shutdown();
@@ -265,6 +270,13 @@ bool App::OnKey(WPARAM key)
         settings_.muted = !settings_.muted;
         ApplyVolume();
         ui_.ShowToast(settings_.muted ? "Son coupé" : "Son rétabli", settings_.muted ? ICON_VOLUME_XMARK : ICON_VOLUME_HIGH);
+        MarkSettingsDirty();
+        return true;
+    case 'G':
+        if (ctrl) return false;
+        SetFrameGen(!settings_.frameGen);
+        ui_.ShowToast(settings_.frameGen ? "Images générées activées (+17 ms si le jeu est à 30 i/s)" : "Images générées désactivées",
+            ICON_FILM);
         MarkSettingsDirty();
         return true;
     case 'V':
@@ -390,6 +402,8 @@ void App::ApplyUiActions(const ui::UiActions& a)
     if (a.toggleFullscreen) SetFullscreen(!window_.IsFullscreen());
     if (a.videoSourceChanged) {
         pipeline_.Reconfigure(MakePipelineConfig());
+        frameGen_.Reset();
+        displaySrv_.Reset();
         stats_.Reset();
     }
     if (a.refreshDevices) pipeline_.RequestDeviceRefresh();
@@ -401,6 +415,7 @@ void App::ApplyUiActions(const ui::UiActions& a)
     if (a.exportCsv) ExportCsv();
     if (a.resetStats) stats_.Reset();
     if (a.volumeChanged) ApplyVolume();
+    if (a.frameGenToggled) SetFrameGen(settings_.frameGen);
     if (a.audioChanged) audio_.Configure(MakeAudioConfig(pipeline_.Status()));
     if (a.cameraToggled) {
         camera_.SetEnabled(settings_.virtualCamEnabled);
@@ -433,6 +448,16 @@ void App::UpdateAudio(const PipelineStatus& status)
     audioVideoLink_ = status.deviceLink;
     audioVideoName_ = status.deviceName;
     audio_.Configure(MakeAudioConfig(status));
+}
+
+void App::SetFrameGen(bool on)
+{
+    settings_.frameGen = on;
+    renderer_.SetSignatureEnabled(on);
+    frameGen_.Reset();
+    displaySrv_.Reset();
+    stats_.Reset(); // the latency changes: start the measurement again
+    log::Info("Images générées: {}", on ? "option activée" : "option désactivée");
 }
 
 void App::ApplyVolume()
@@ -535,7 +560,24 @@ void App::Tick(bool force)
         ft.tUploaded = time::Now();
         if (submitted) lastFrameQpc_ = ft.tUploaded;
     }
-    if (!streaming && renderer_.HasFrame() && time::ToMs(now - lastFrameQpc_) > 500.0) renderer_.DropFrame();
+    // Frame generation: picks what goes on screen (real picture, held picture or computed one).
+    bool countFrame = newFrame && submitted;
+    if (settings_.frameGen && newFrame && submitted) {
+        const FrameGen::Output fg = frameGen_.Process(renderer_.FrameTexture(), renderer_.FrameSrv(), renderer_.FrameWidth(),
+            renderer_.FrameHeight(), renderer_.Signature(), ft);
+        displaySrv_ = fg.srv;
+        countFrame = fg.showsReal;
+        if (fg.showsReal) {
+            const float gpu = ft.gpuMs;
+            ft = fg.timing; // stats follow the real picture reaching the screen now
+            ft.gpuMs = gpu;
+        }
+    }
+    if (!streaming && renderer_.HasFrame() && time::ToMs(now - lastFrameQpc_) > 500.0) {
+        renderer_.DropFrame();
+        frameGen_.Reset();
+        displaySrv_.Reset();
+    }
 
     // 4. Draw video, then the UI on top (nothing at all when the controls are hidden).
     ImGui_ImplDX11_NewFrame();
@@ -544,7 +586,8 @@ void App::Tick(bool force)
 
     const bool videoVisible = renderer_.HasFrame();
     renderer_.BeginFrame(videoVisible);
-    renderer_.DrawVideo(settings_.stretch ? ScaleMode::Stretch : ScaleMode::KeepAspect);
+    renderer_.DrawVideo(settings_.stretch ? ScaleMode::Stretch : ScaleMode::KeepAspect,
+        settings_.frameGen && videoVisible ? displaySrv_.Get() : nullptr);
 
     if (ui_.NeedsDeviceList()) devicesCache_ = pipeline_.Devices();
     ui::UiFrameInput in;
@@ -563,6 +606,9 @@ void App::Tick(bool force)
     in.overlay.tearingSupported = renderer_.TearingSupported();
     in.overlay.fullscreen = window_.IsFullscreen();
     in.overlay.gpuName = renderer_.AdapterName();
+    in.overlay.frameGen = !settings_.frameGen ? 0 : (frameGen_.Active() ? 2 : 1);
+    in.overlay.generatedFrames = frameGen_.Generated();
+    in.frameGenActive = settings_.frameGen && frameGen_.Active();
     const CameraStatus camStatus = camera_.Status();
     const AudioStatus audioStatus = audio_.Status();
     in.camera = &camStatus;
@@ -592,7 +638,7 @@ void App::Tick(bool force)
     const HRESULT hr = renderer_.Present(settings_.vsync);
     ft.tPresented = time::Now();
     lastRenderQpc_ = ft.tPresented;
-    if (newFrame && submitted) {
+    if (countFrame) {
         stats_.Add(ft);
         ++presentedFrames_;
     }

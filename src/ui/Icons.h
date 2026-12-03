@@ -34,3 +34,4 @@
 #define ICON_SHIELD "\xef\x8f\xad"              // U+f3ed shield-halved
 #define ICON_HEADPHONES "\xef\x80\xa5"          // U+f025
 #define ICON_MICROPHONE "\xef\x84\xb0"          // U+f130
+#define ICON_FILM "\xef\x80\x88"                // U+f008

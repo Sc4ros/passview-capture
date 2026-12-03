@@ -86,6 +86,7 @@ Settings LoadSettings()
         Read(d, "vsync", s.vsync);
         Read(d, "stretch", s.stretch);
         Read(d, "showStats", s.showStats);
+        Read(d, "frameGeneration", s.frameGen);
         std::string range;
         Read(d, "colorRange", range);
         s.colorRange = range == "limited" ? ColorRangeOverride::Limited
@@ -140,6 +141,7 @@ bool SaveSettings(const Settings& s)
         {"vsync", s.vsync},
         {"stretch", s.stretch},
         {"showStats", s.showStats},
+        {"frameGeneration", s.frameGen},
         {"colorRange", RangeName(s.colorRange)},
     };
     j["audio"] = {

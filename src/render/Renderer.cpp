@@ -374,6 +374,7 @@ bool Renderer::SubmitRaw(const RawFrame& f)
         if (absPitch >= rowBytes && (length == 0 || uint64_t{length} >= absPitch * (f.height - 1) + rowBytes) &&
             EnsureDynamic(yuy2_, DXGI_FORMAT_R8G8B8A8_UNORM, f.width / 2, f.height) && EnsureFrameTarget(f.width, f.height) &&
             UploadPlane(yuy2_, scan0, pitch, rowBytes, f.height)) {
+            if (signatureEnabled_) ComputeSignature(scan0, pitch, 2, f.width, f.height, signature_);
             SetColorParams(f.bt709, FullRange(f.fullRange), f.width, f.height);
             ID3D11ShaderResourceView* srv = yuy2_.srv.Get();
             Convert(psYuy2_.Get(), &srv, 1);
@@ -392,6 +393,7 @@ bool Renderer::SubmitRaw(const RawFrame& f)
             EnsureDynamic(chromaUV_, DXGI_FORMAT_R8G8_UNORM, f.width / 2, f.height / 2) &&
             EnsureFrameTarget(f.width, f.height) && UploadPlane(lumaY_, scan0, pitch, f.width, f.height) &&
             UploadPlane(chromaUV_, scan0 + absPitch * lumaRows, pitch, f.width, f.height / 2)) {
+            if (signatureEnabled_) ComputeSignature(scan0, pitch, 1, f.width, f.height, signature_);
             SetColorParams(f.bt709, FullRange(f.fullRange), f.width, f.height);
             ID3D11ShaderResourceView* srvs[2] = {lumaY_.srv.Get(), chromaUV_.srv.Get()};
             Convert(psNv12_.Get(), srvs, 2);
@@ -413,6 +415,9 @@ bool Renderer::SubmitYuv(const YuvFrame& f)
             static_cast<uint32_t>(f.planeHeight[0]))) {
         return false;
     }
+    if (signatureEnabled_)
+        ComputeSignature(f.plane[0].data(), f.planeWidth[0], 1, static_cast<uint32_t>(f.planeWidth[0]),
+            static_cast<uint32_t>(f.planeHeight[0]), signature_);
     ID3D11ShaderResourceView* srvs[3] = {lumaY_.srv.Get(), neutralChroma_.Get(), neutralChroma_.Get()};
     if (f.planeCount == 3) {
         DynTex* planes[2] = {&planeCb_, &planeCr_};
@@ -451,7 +456,7 @@ void Renderer::BeginFrame(bool videoVisible)
     context_->RSSetViewports(1, &vp);
 }
 
-void Renderer::DrawVideo(ScaleMode mode)
+void Renderer::DrawVideo(ScaleMode mode, ID3D11ShaderResourceView* source)
 {
     if (!hasFrame_ || !frameSrv_ || backW_ == 0 || backH_ == 0) return;
 
@@ -482,7 +487,7 @@ void Renderer::DrawVideo(ScaleMode mode)
     context_->PSSetShader(psBlit_.Get(), nullptr, 0);
     ID3D11SamplerState* s = linearClamp_.Get();
     context_->PSSetSamplers(0, 1, &s);
-    ID3D11ShaderResourceView* srv = frameSrv_.Get();
+    ID3D11ShaderResourceView* srv = source ? source : frameSrv_.Get();
     context_->PSSetShaderResources(0, 1, &srv);
     context_->Draw(3, 0);
     ID3D11ShaderResourceView* nullSrv = nullptr;

@@ -31,6 +31,7 @@ struct UiFrameInput {
     const CameraStatus* camera = nullptr;
     const CameraInstallInfo* cameraInstall = nullptr;
     bool cameraBusy = false; // an install/uninstall is running
+    bool frameGenActive = false; // a 30 images/s game is being doubled
     const AudioStatus* audio = nullptr;
     const std::vector<AudioDeviceInfo>* audioInputs = nullptr;  // only when NeedsDeviceList()
     const std::vector<AudioDeviceInfo>* audioOutputs = nullptr;
@@ -42,6 +43,7 @@ struct UiActions {
     bool videoSourceChanged = false; // device / mode / decoder → reconfigure the pipeline
     bool refreshDevices = false;
     bool settingsChanged = false;    // persist settings.json
+    bool frameGenToggled = false;
     bool openLogsFolder = false;
     bool exportCsv = false;
     bool resetStats = false;

@@ -20,6 +20,8 @@ struct OverlayInputs {
     bool tearingSupported = false;
     bool fullscreen = false;
     std::string gpuName;
+    int frameGen = 0; // 0 = off, 1 = on but the game already sends 60 images/s, 2 = generating
+    uint64_t generatedFrames = 0;
 };
 
 // F3 measurement overlay: proves how much time PassView itself adds,

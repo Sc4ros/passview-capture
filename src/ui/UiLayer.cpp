@@ -530,6 +530,34 @@ void UiLayer::DrawSettingsPanel(const UiFrameInput& in, UiActions& out)
     }
 
     ImGui::Dummy(ImVec2(0, S(4)));
+    ImGui::BeginGroup();
+    SettingLabel("Images générées (30 → 60 i/s)",
+        "Pour les jeux à 30 images/s : PassView calcule l'image manquante entre deux images du jeu. "
+        "Plus fluide, mais ajoute environ 17 ms de latence (touche G).");
+    ImGui::EndGroup();
+    {
+        const float sw = ImGui::GetFrameHeight() * 0.82f * 1.75f;
+        ImGui::SameLine(full - sw);
+        if (ToggleSwitch("##framegen", &s.frameGen)) out.frameGenToggled = out.settingsChanged = true;
+    }
+    if (s.frameGen) {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const ImVec4 led = in.frameGenActive ? color::Good : color::TextFaint;
+        Led(ImGui::GetWindowDrawList(), ImVec2(p.x + S(5), p.y + ImGui::GetTextLineHeight() * 0.5f), S(3.5f), U32(led),
+            in.frameGenActive);
+        ImGui::SetCursorScreenPos(ImVec2(p.x + S(16), p.y));
+        ImGui::PushFont(nullptr, size::Small);
+        ImGui::PushStyleColor(ImGuiCol_Text, color::TextDim);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + full - S(16));
+        ImGui::TextWrapped("%s", in.frameGenActive
+                                     ? "Actif : le jeu envoie 30 images/s, une image sur deux est calculée."
+                                     : "En veille : rien n'est ajouté (jeu déjà à 60 images/s ou image fixe).");
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+        ImGui::PopFont();
+    }
+
+    ImGui::Dummy(ImVec2(0, S(4)));
     SettingLabel("Plage de couleurs", "Si les noirs paraissent gris ou les ombres bouchées, essaie une autre plage.");
     int range = static_cast<int>(s.colorRange);
     if (Segmented("##range", &range, {"Auto", "Limitée", "Complète"}, full)) {

@@ -43,6 +43,8 @@ Fonctionne avec n'importe quelle console (Xbox, PlayStation, Switch…) et n'imp
 - **Ça repart tout seul** : carte débranchée/rebranchée, sortie de veille, changement de résolution,
   console éteinte/rallumée.
 - Interface sobre qui **disparaît** quand tu joues (la souris immobile cache tout).
+- **Images générées (option)** : un jeu à 30 images/s s'affiche à 60 images/s ; PassView calcule
+  l'image intermédiaire sur la carte graphique. Désactivé par défaut (voir plus bas).
 
 <p align="center">
 <img src="docs/images/control-bar.png" width="49%" alt="Barre de contrôle">
@@ -71,6 +73,7 @@ Configuration requise : Windows 10 ou 11 64 bits, une carte graphique compatible
 | M | Couper / rétablir le son |
 | F3 | Mesures de latence |
 | V | VSync (désactivée par défaut = latence minimale) |
+| G | Images générées 30 → 60 i/s (désactivées par défaut) |
 | Ctrl+, | Réglages |
 
 ### Guide OBS
@@ -117,6 +120,23 @@ La caméra virtuelle ne transporte que l'image. Pour le son dans OBS :
   sortie « par défaut » suit Windows quand tu changes de casque.
 - **Caméra virtuelle** : pause, renommage, désinstallation, installation pour tous les comptes
   (administrateur ; seulement si une application ne voit pas la caméra).
+- **Images générées (30 → 60 i/s)** dans Affichage, ou touche G : voir ci-dessous.
+
+### Images générées (30 → 60 i/s)
+
+Pour les jeux bloqués à 30 images/s sur un écran 60 Hz. La console envoie toujours 60 images/s en
+HDMI, mais chaque image du jeu y est répétée deux fois. Avec l'option activée, PassView repère ces
+copies et les remplace par une image calculée à mi-chemin entre deux images du jeu (estimation du
+mouvement sur la carte graphique, ≈ 2 ms de calcul par image en 1080p).
+
+- **Coût : environ 17 ms de latence en plus** (une image), parce qu'il faut avoir reçu l'image
+  suivante pour calculer celle du milieu. C'est pour ça que l'option est désactivée par défaut.
+- **Elle ne s'enclenche que si le jeu tourne vraiment à 30 images/s.** Jeu à 60 images/s, menus
+  fluides, écran fixe : rien n'est calculé ni retardé (le voyant passe en « veille »).
+- Les changements de plan sont détectés : pas de mélange entre deux scènes.
+- Limites : autour des objets très rapides ou qui en cachent d'autres, de petits halos peuvent
+  apparaître. La caméra virtuelle (OBS) reçoit toujours les vraies images, sans calcul ni retard.
+- L'overlay F3 indique si la génération est active et combien d'images ont été calculées.
 
 ### Dépannage
 
@@ -178,6 +198,8 @@ Works with any console and any UVC (driverless) capture card.
 - **Audio** with a queue capped at 40 ms so it stays in sync.
 - **Recovers by itself**: card unplugged/replugged, sleep/resume, resolution change, console restart.
 - A clean UI that **gets out of the way** while you play.
+- **Generated frames (option)**: a game running at 30 fps is shown at 60 fps; PassView computes the
+  in-between picture on the GPU. Off by default (see below).
 
 ### Install
 
@@ -199,7 +221,22 @@ Requirements: Windows 10/11 x64, a Direct3D 11 GPU. The interface is in French.
 | M | Mute / unmute |
 | F3 | Latency overlay |
 | V | VSync (off by default = lowest latency) |
+| G | Generated frames 30 → 60 fps (off by default) |
 | Ctrl+, | Settings |
+
+### Generated frames (30 → 60 fps)
+
+For games locked at 30 fps on a 60 Hz screen. Over HDMI the console still sends 60 frames per second,
+each game picture twice. With the option on (Settings › Display, or G), PassView spots the copies and
+replaces them with a picture computed halfway between two game pictures (GPU motion estimation,
+≈ 2 ms of GPU work per frame at 1080p).
+
+- **Cost: about 17 ms of extra latency** (one frame), because the next picture is needed to compute
+  the middle one. That is why it is off by default.
+- **It only engages when the game really runs at 30 fps.** 60 fps games, still screens: nothing is
+  computed or delayed. Scene cuts are detected.
+- Limits: small halos may show around very fast or overlapping objects. The virtual camera (OBS)
+  always receives the real frames, unchanged and undelayed.
 
 ### OBS guide
 
@@ -248,6 +285,9 @@ With Visual Studio 2026, use the `win64-vs2026` and `release-vs2026` presets ins
 Dependencies (static, through vcpkg): Dear ImGui, libjpeg-turbo, nanosvg, nlohmann-json.
 `tools/camtest` is a small DirectShow client used to check the virtual camera:
 `camtest --list`, `camtest "PassView Camera" 5 out.bmp`.
+`tools/fgtest` checks frame generation offline on a synthetic 30 fps scene (moving background,
+moving object, static HUD, scene cut) and prints the quality (PSNR) against the true middle picture:
+`fgtest <background.jpg> <cut.jpg> <output folder>`.
 
 ### How it works (short)
 
@@ -259,6 +299,10 @@ Dependencies (static, through vcpkg): Dear ImGui, libjpeg-turbo, nanosvg, nlohma
   [Softcam](https://github.com/tshino/softcam). After `Present`, a compute shader packs the frame to
   BGR24; a separate thread reads it back and writes it to shared memory, so the game window never waits.
   No GPU work at all when no application reads the camera.
+- **Generated frames** (optional): repeated frames are found with a sparse luma signature computed
+  during upload; compute shaders build luma pyramids, run hierarchical symmetric block matching
+  (coarse full search, then predictor refinement down to half a pixel), pick a vector per pixel and
+  blend the two motion-compensated pictures, with cross-fade and scene-cut fallbacks.
 - **Audio**: WASAPI shared mode, event-driven capture → render, queue capped at 40 ms.
 
 ## Licence

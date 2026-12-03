@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(PassView
-    VERSION 1.0.0
+    VERSION 1.1.0
     DESCRIPTION "Zero-latency capture card viewer & virtual camera for Windows"
     HOMEPAGE_URL "https://github.com/Sc4ros/passview-capture"
     LANGUAGES CXX)
@@ -23,7 +23,7 @@ find_package(nlohmann_json CONFIG REQUIRED)
 
 include(cmake/CompileShaders.cmake)
 
-option(PASSVIEW_BUILD_TOOLS "Build developer tools (camtest)" ON)
+option(PASSVIEW_BUILD_TOOLS "Build developer tools (camtest, fgtest)" ON)
 
 # Shared version strings for the .rc files.
 set(PASSVIEW_VERSION_DEFS
@@ -39,6 +39,12 @@ passview_compile_shaders(
     OUTPUT_DIR "${PASSVIEW_SHADER_DIR}"
     ENTRIES  VSFullscreen:vs_5_0 PSYuy2:ps_5_0 PSNv12:ps_5_0 PSPlanar:ps_5_0 PSBlit:ps_5_0
     OUT_HEADERS PASSVIEW_SHADER_HEADERS)
+passview_compile_shaders(
+    SOURCE   "${CMAKE_CURRENT_SOURCE_DIR}/src/render/FrameGen.hlsl"
+    OUTPUT_DIR "${PASSVIEW_SHADER_DIR}"
+    ENTRIES  CSLumaFromColor:cs_5_0 CSLumaDown:cs_5_0 CSSearchCoarse:cs_5_0 CSSearchRefine:cs_5_0
+             CSSmooth:cs_5_0 CSDense:cs_5_0 CSInterpolate:cs_5_0
+    OUT_HEADERS PASSVIEW_FRAMEGEN_SHADER_HEADERS)
 passview_compile_shaders(
     SOURCE   "${CMAKE_CURRENT_SOURCE_DIR}/src/vcam/CameraPack.hlsl"
     OUTPUT_DIR "${PASSVIEW_SHADER_DIR}"
@@ -73,6 +79,11 @@ add_executable(PassView WIN32
     src/pipeline/MjpegDecoder.h
     src/pipeline/VideoPipeline.cpp
     src/pipeline/VideoPipeline.h
+    src/render/FrameGen.cpp
+    src/render/FrameGen.h
+    src/render/FrameGen.hlsl
+    src/render/FrameSignature.cpp
+    src/render/FrameSignature.h
     src/render/Renderer.cpp
     src/render/Renderer.h
     src/render/Shaders.hlsl
@@ -106,9 +117,11 @@ add_executable(PassView WIN32
     src/app/PassView.rc
     src/app/PassView.manifest
     ${PASSVIEW_SHADER_HEADERS}
+    ${PASSVIEW_FRAMEGEN_SHADER_HEADERS}
     ${PASSVIEW_CAMERA_SHADER_HEADERS})
 
-set_source_files_properties(src/render/Shaders.hlsl src/vcam/CameraPack.hlsl PROPERTIES HEADER_FILE_ONLY TRUE)
+set_source_files_properties(src/render/Shaders.hlsl src/render/FrameGen.hlsl src/vcam/CameraPack.hlsl
+    PROPERTIES HEADER_FILE_ONLY TRUE)
 
 target_include_directories(PassView PRIVATE src "${PASSVIEW_SHADER_DIR}")
 
@@ -156,4 +169,12 @@ if(PASSVIEW_BUILD_TOOLS)
     add_executable(camtest tools/camtest/camtest.cpp)
     target_compile_options(camtest PRIVATE /W3 /utf-8)
     target_link_libraries(camtest PRIVATE softcam_baseclasses)
+
+    # Offline check of frame generation (synthetic 30 fps game, PSNR against the true picture).
+    add_executable(fgtest tools/fgtest/fgtest.cpp src/render/FrameGen.cpp src/render/FrameSignature.cpp
+        src/util/HResult.cpp src/util/Log.cpp ${PASSVIEW_FRAMEGEN_SHADER_HEADERS})
+    target_include_directories(fgtest PRIVATE src "${PASSVIEW_SHADER_DIR}")
+    target_compile_definitions(fgtest PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(fgtest PRIVATE /W4 /permissive- /utf-8 /MP)
+    target_link_libraries(fgtest PRIVATE d3d11 dxgi windowscodecs ole32 shell32)
 endif()
