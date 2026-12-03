@@ -551,7 +551,7 @@ void UiLayer::DrawSettingsPanel(const UiFrameInput& in, UiActions& out)
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + full - S(16));
         ImGui::TextWrapped("%s", in.frameGenActive
                                      ? "Actif : le jeu envoie 30 images/s, une image sur deux est calculée."
-                                     : "En veille : rien n'est ajouté (jeu déjà à 60 images/s ou image fixe).");
+                                     : "En veille : rien n'est ajouté (jeu à plus de 30 images/s ou image fixe).");
         ImGui::PopTextWrapPos();
         ImGui::PopStyleColor();
         ImGui::PopFont();

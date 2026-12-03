@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <string>
 
 #include "CSDense.h"
 #include "CSInterpolate.h"
@@ -41,12 +42,16 @@ constexpr uint32_t kBlock = 8;
 // menu, pause: nothing to interpolate, so no reason to delay anything).
 constexpr int kEnterDups = 7;
 constexpr int kEnterNew = 4;
-constexpr int kLeaveDups = 4;
+constexpr int kLeaveDups = 5; // 40 images/s gives 5-6 copies: stop (and 7 are needed to start again)
 constexpr int kLeaveNew = 1;
 // Fast start: the last 8 frames already show a clean "new, copy, new, copy" rhythm (never two
 // new pictures in a row): no need to wait for the full 16-frame window.
 constexpr int kFastWindow = 8;
 constexpr int kFastMin = 3;
+// Copies must be spread out, not bunched: "new, copy" must alternate at least this often in the
+// 16-frame window. A 60 images/s game turning into a still image (9 new then 7 copies) is not a
+// 30 images/s game.
+constexpr int kEnterRhythm = 6; // 30 images/s = 8, 24 = 6-7, 40 = 5 at most (20 = 5: fast start)
 
 uint32_t DivUp(uint32_t a, uint32_t b) { return (a + b - 1) / b; }
 
@@ -367,12 +372,19 @@ FrameGen::Output FrameGen::Process(ID3D11Texture2D* frame, ID3D11ShaderResourceV
     const int fastDups = std::popcount(dupHistory_ & 0xFFu);
     const bool fastRhythm = seen_ >= kFastWindow && fastDups >= kFastMin && kFastWindow - fastDups >= kFastMin &&
                             (freshBits & (freshBits >> 1)) == 0;
-    if (!active_ && ((window >= 16 && dups >= kEnterDups && fresh >= kEnterNew) || fastRhythm)) {
+    const uint32_t dup16 = dupHistory_ & 0xFFFFu, fresh16 = ~dupHistory_ & 0xFFFFu;
+    const int rhythm = std::popcount((fresh16 >> 1) & dup16); // a new picture, then its copy
+    if (!active_ && ((window >= 16 && dups >= kEnterDups && fresh >= kEnterNew && rhythm >= kEnterRhythm) || fastRhythm)) {
         active_ = true;
-        log::Info("Images générées: jeu à 30 images/s (ou moins) détecté, génération active");
-    } else if (active_ && window >= 16 && (dups <= kLeaveDups || fresh <= kLeaveNew)) { // judged on a full window
+        std::string bits; // oldest first: N = new picture, c = copy
+        for (int i = window - 1; i >= 0; --i) bits += (dupHistory_ >> i) & 1u ? 'c' : 'N';
+        log::Info("Images générées: jeu à 30 images/s (ou moins) détecté, génération active ({}{})", bits,
+            fastRhythm ? ", démarrage rapide" : "");
+    } else if (active_ && window >= 16 && !fastRhythm && (dups <= kLeaveDups || fresh <= kLeaveNew)) {
+        // Judged on a full window, and never while the last 8 frames still show the 30 images/s
+        // rhythm (right after a fast start, the window still holds the frames before it).
         active_ = false;
-        log::Info("Images générées: en veille ({})", dups <= kLeaveDups ? "60 images/s" : "image fixe");
+        log::Info("Images générées: en veille ({})", dups <= kLeaveDups ? "jeu à plus de 30 images/s" : "image fixe");
     }
 
     auto showSlot = [&](int slot) {

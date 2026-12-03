@@ -119,7 +119,7 @@ void StatsOverlay::Draw(const OverlayInputs& in)
         if (in.frameGen == 2)
             Row("Images générées", "actives : %llu (+1 image de latence)", static_cast<unsigned long long>(in.generatedFrames));
         else
-            Row("Images générées", "%s", in.frameGen == 1 ? "en veille (60 i/s ou image fixe)" : "désactivées");
+            Row("Images générées", "%s", in.frameGen == 1 ? "en veille (jeu à plus de 30 i/s ou image fixe)" : "désactivées");
         Row("VSync", "%s", in.vsync ? "ON (touche V)" : (in.tearingSupported ? "OFF, tearing autorisé" : "OFF (tearing non supporté)"));
         Row("Fenêtre", "%s", in.fullscreen ? "plein écran sans bordure" : "fenêtrée");
         Row("GPU", "%s", in.gpuName.c_str());
