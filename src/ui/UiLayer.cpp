@@ -760,6 +760,17 @@ void UiLayer::DrawCameraSection(const UiFrameInput& in, UiActions& out, float fu
         SettingLabel("Envoyer l'image", "Coupe pour masquer le jeu dans OBS sans fermer PassView.");
         ImGui::EndGroup();
         if (RightSwitch("##camOn", &s.virtualCamEnabled, full)) out.cameraToggled = out.settingsChanged = true;
+
+        ImGui::Dummy(ImVec2(0, S(4)));
+        ImGui::BeginDisabled(!s.frameGen);
+        ImGui::BeginGroup();
+        SettingLabel("Images générées dans la caméra",
+            s.frameGen ? "OBS reçoit aussi les images calculées : 60 images/s fluides pour un jeu à 30 images/s. "
+                         "Le flux de la caméra prend environ 17 ms de retard, ton écran n'est pas touché."
+                       : "Active d'abord « Images générées » dans Affichage.");
+        ImGui::EndGroup();
+        if (RightSwitch("##camFrameGen", &s.virtualCamFrameGen, full)) out.settingsChanged = true;
+        ImGui::EndDisabled();
     }
 
     ImGui::Dummy(ImVec2(0, S(4)));

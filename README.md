@@ -135,7 +135,11 @@ mouvement sur la carte graphique, ≈ 2 ms de calcul par image en 1080p).
   fluides, écran fixe : rien n'est calculé ni retardé (le voyant passe en « veille »).
 - Les changements de plan sont détectés : pas de mélange entre deux scènes.
 - Limites : autour des objets très rapides ou qui en cachent d'autres, de petits halos peuvent
-  apparaître. La caméra virtuelle (OBS) reçoit toujours les vraies images, sans calcul ni retard.
+  apparaître.
+- **Caméra virtuelle (OBS)** : par défaut elle reçoit les vraies images, sans calcul ni retard. Pour
+  streamer ou enregistrer en 60 images/s fluides, active aussi **Réglages › Caméra › « Images
+  générées dans la caméra »** : OBS reçoit alors exactement ce que tu vois (≈ 17 ms de retard sur
+  le flux, sans importance pour un stream).
 - L'overlay F3 indique si la génération est active et combien d'images ont été calculées.
 
 ### Dépannage
@@ -235,8 +239,10 @@ replaces them with a picture computed halfway between two game pictures (GPU mot
   the middle one. That is why it is off by default.
 - **It only engages when the game really runs at 30 fps.** 60 fps games, still screens: nothing is
   computed or delayed. Scene cuts are detected.
-- Limits: small halos may show around very fast or overlapping objects. The virtual camera (OBS)
-  always receives the real frames, unchanged and undelayed.
+- Limits: small halos may show around very fast or overlapping objects.
+- **Virtual camera (OBS)**: by default it receives the real frames, unchanged and undelayed. To stream
+  or record at a smooth 60 fps, also turn on **Settings › Camera › "Generated frames in the camera"**:
+  OBS then gets exactly what you see (≈ 17 ms of delay on the feed).
 
 ### OBS guide
 

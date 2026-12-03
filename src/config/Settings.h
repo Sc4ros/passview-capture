@@ -43,6 +43,9 @@ struct Settings {
 
     // Virtual camera. Costs nothing while no application reads it.
     bool virtualCamEnabled = true;
+    // Send the generated pictures to the camera too (smooth 60 i/s in OBS, +1 frame of delay).
+    // Only used while frameGen is on; off = the camera gets the real frames, undelayed.
+    bool virtualCamFrameGen = false;
     std::string virtualCamName = "PassView Camera";
 
     // Window

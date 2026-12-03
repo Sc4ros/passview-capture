@@ -644,7 +644,13 @@ void App::Tick(bool force)
     }
 
     // Everything below happens after Present: it can never delay the picture.
-    if (newFrame && submitted) camera_.Submit(renderer_.FrameSrv(), renderer_.FrameWidth(), renderer_.FrameHeight());
+    if (newFrame && submitted) {
+        // The camera gets the real frame, or (option) exactly what the screen shows: the pack shader
+        // reads it right here, before the next frame can overwrite it.
+        ID3D11ShaderResourceView* camSrc = renderer_.FrameSrv();
+        if (settings_.frameGen && settings_.virtualCamFrameGen && displaySrv_) camSrc = displaySrv_.Get();
+        camera_.Submit(camSrc, renderer_.FrameWidth(), renderer_.FrameHeight());
+    }
     ApplyUiActions(actions);
     UpdateCursor();
 

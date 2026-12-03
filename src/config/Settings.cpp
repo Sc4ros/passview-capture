@@ -107,6 +107,7 @@ Settings LoadSettings()
     if (j.contains("virtualCamera") && j["virtualCamera"].is_object()) {
         Read(j["virtualCamera"], "enabled", s.virtualCamEnabled);
         Read(j["virtualCamera"], "name", s.virtualCamName);
+        Read(j["virtualCamera"], "generatedFrames", s.virtualCamFrameGen);
         if (s.virtualCamName.empty()) s.virtualCamName = "PassView Camera";
     }
     if (j.contains("window") && j["window"].is_object()) {
@@ -153,7 +154,8 @@ bool SaveSettings(const Settings& s)
         {"volume", s.volume},
         {"muted", s.muted},
     };
-    j["virtualCamera"] = {{"enabled", s.virtualCamEnabled}, {"name", s.virtualCamName}};
+    j["virtualCamera"] = {
+        {"enabled", s.virtualCamEnabled}, {"name", s.virtualCamName}, {"generatedFrames", s.virtualCamFrameGen}};
     j["window"] = {
         {"x", s.windowX},
         {"y", s.windowY},
