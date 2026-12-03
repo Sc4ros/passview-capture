@@ -1,0 +1,16 @@
+# Build outputs
+/build/
+/out/
+/dist/
+vcpkg_installed/
+
+# Local machine settings
+CMakeUserPresets.json
+.vs/
+.vscode/
+*.user
+*.suo
+
+# Misc
+*.log
+*.dmp
