@@ -50,9 +50,13 @@ private:
     uint64_t rateCaptured0_ = 0;
     uint64_t ratePresented0_ = 0;
     uint64_t presentedTotal_ = 0;
+    uint64_t rateGenerated0_ = 0;
     double captureFps_ = 0;
-    double presentFps_ = 0;
+    double presentFps_ = 0;   // real pictures shown per second
+    double generatedFps_ = 0; // computed pictures shown per second
     std::vector<float> latency_, interval_;
+    float lastHeight_ = 0;    // the panel's full content height last frame
+    bool showGraphs_ = true;  // dropped when the window is too short for them
 };
 
 } // namespace pv::ui

@@ -3,6 +3,7 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <cfloat>
 #include <cstdarg>
 #include <utility>
 
@@ -33,7 +34,8 @@ void Row(const char* label, const char* fmt, ...)
     va_end(args);
 }
 
-void StatRow(const char* label, const StatSummary& s, bool colorize)
+// planned: the delay generated frames add on purpose. Only what comes on top of it is colored as a problem.
+void StatRow(const char* label, const StatSummary& s, bool colorize, double planned = 0.0)
 {
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(0);
@@ -43,7 +45,7 @@ void StatRow(const char* label, const StatSummary& s, bool colorize)
         ImGui::TextColored(kDim, "—");
         return;
     }
-    const ImVec4 c = colorize ? LatencyColor(s.avg) : ImVec4(1, 1, 1, 1);
+    const ImVec4 c = colorize ? LatencyColor(s.avg - planned) : ImVec4(1, 1, 1, 1);
     ImGui::TextColored(c, "%.2f ms", s.avg);
     ImGui::SameLine();
     ImGui::TextColored(kDim, "p99 %.2f · max %.2f", s.p99, s.max);
@@ -55,19 +57,22 @@ void StatsOverlay::UpdateRates(const OverlayInputs& in)
 {
     const int64_t now = time::Now();
     presentedTotal_ = in.presentedFrames;
-    if (rateT0_ == 0) {
+    if (rateT0_ == 0 || in.generatedFrames < rateGenerated0_) {
         rateT0_ = now;
         rateCaptured0_ = in.capturedFrames;
         ratePresented0_ = presentedTotal_;
+        rateGenerated0_ = in.generatedFrames;
         return;
     }
     const double dt = time::ToMs(now - rateT0_) / 1000.0;
-    if (dt >= 0.5) {
+    if (dt >= 1.0) { // a full second: real and computed pictures counted on the same footing
         captureFps_ = static_cast<double>(in.capturedFrames - rateCaptured0_) / dt;
         presentFps_ = static_cast<double>(presentedTotal_ - ratePresented0_) / dt;
+        generatedFps_ = static_cast<double>(in.generatedFrames - rateGenerated0_) / dt;
         rateT0_ = now;
         rateCaptured0_ = in.capturedFrames;
         ratePresented0_ = presentedTotal_;
+        rateGenerated0_ = in.generatedFrames;
     }
 }
 
@@ -77,10 +82,20 @@ void StatsOverlay::Draw(const OverlayInputs& in)
     const LatencyStats& st = *in.stats;
     const PipelineStatus& ps = *in.status;
 
-    const float pad = 14.0f * ImGui::GetStyle().FontScaleDpi;
+    const float dpi = ImGui::GetStyle().FontScaleDpi;
+    const float pad = 14.0f * dpi;
     const ImGuiViewport* vp = ImGui::GetMainViewport();
+    // Never under the control bar (56 px high, 22 px from the bottom): in a short window the graphs
+    // go first, and whatever still does not fit scrolls with the mouse wheel.
+    const float maxHeight = std::max(120.0f * dpi, vp->WorkSize.y - pad - 86.0f * dpi);
+    const float graphW = 360.0f * dpi;
+    const float graphH = 54.0f * dpi;
+    const float graphsBlock = 2.0f * (ImGui::GetTextLineHeightWithSpacing() + graphH + ImGui::GetStyle().ItemSpacing.y);
+    if (showGraphs_ && lastHeight_ > maxHeight) showGraphs_ = false;
+    else if (!showGraphs_ && lastHeight_ + graphsBlock + 8.0f * dpi <= maxHeight) showGraphs_ = true;
     ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + pad, vp->WorkPos.y + pad), ImGuiCond_Always);
-    ImGui::SetNextWindowBgAlpha(0.82f);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, maxHeight));
+    ImGui::SetNextWindowBgAlpha(0.94f); // readable over a busy game picture
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 12.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16, 14));
     ImGui::Begin("##stats", nullptr,
@@ -92,14 +107,22 @@ void StatsOverlay::Draw(const OverlayInputs& in)
     ImGui::TextColored(kDim, "mesures  (F3)");
     ImGui::Separator();
 
+    // Generated frames hold each real picture back on purpose: one frame (Rapide) or two (Qualité IA).
+    const double period = captureFps_ > 1.0 ? 1000.0 / captureFps_ : 1000.0 / 60.0;
+    const double planned = in.frameGen == 2 ? (in.frameGenRife ? 2.0 : 1.0) * period : 0.0;
+
     const StatSummary added = st.ArrivalToPresent(kWindow);
     ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.5f);
-    if (added.max > 0) ImGui::TextColored(LatencyColor(added.avg), "+%.2f ms", added.avg);
+    if (added.max > 0) ImGui::TextColored(LatencyColor(added.avg - planned), "+%.2f ms", added.avg);
     else ImGui::TextColored(kDim, "+— ms");
     ImGui::PopFont();
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(kDim, "ajoutés par PassView (arrivée → affichage)");
+    if (planned > 0.0)
+        ImGui::TextColored(kDim, "ajoutés par PassView, dont %.0f ms voulus\npar les images générées (%s)", planned,
+            in.frameGenRife ? "Qualité IA" : "Rapide");
+    else
+        ImGui::TextColored(kDim, "ajoutés par PassView (arrivée → affichage)");
 
     if (ImGui::BeginTable("##t", 2, ImGuiTableFlags_SizingFixedFit)) {
         Row("Source", "%s", ps.deviceName.empty() ? "—" : Utf8(ps.deviceName).c_str());
@@ -107,8 +130,11 @@ void StatsOverlay::Draw(const OverlayInputs& in)
         Row("Décodeur", "%s", ps.decoder.empty() ? "—" : ps.decoder.c_str());
         Row("État", "%s", ToString(ps.state));
         Row("Capture", "%.2f fps", captureFps_);
-        Row("Affichage", "%.2f fps", presentFps_);
-        StatRow("Total PassView", added, true);
+        if (in.frameGen == 2 && generatedFps_ > 0.5)
+            Row("Affichage", "%.2f fps  (dont %.0f calculées)", presentFps_ + generatedFps_, generatedFps_);
+        else
+            Row("Affichage", "%.2f fps", presentFps_);
+        StatRow("Total PassView", added, true, planned);
         StatRow("  dont décodage", st.ArrivalToDecoded(kWindow), false);
         StatRow("  dont upload + rendu", st.DecodedToPresent(kWindow), false);
         StatRow("Temps GPU", st.Gpu(kWindow), false);
@@ -136,9 +162,7 @@ void StatsOverlay::Draw(const OverlayInputs& in)
     }
 
     st.History(240, latency_, interval_);
-    const float graphW = 360.0f * ImGui::GetStyle().FontScaleDpi;
-    const float graphH = 54.0f * ImGui::GetStyle().FontScaleDpi;
-    if (!latency_.empty()) {
+    if (showGraphs_ && !latency_.empty()) {
         const float maxLat = std::max(8.0f, *std::max_element(latency_.begin(), latency_.end()) * 1.15f);
         ImGui::TextColored(kDim, "Latence ajoutée par image (0 – %.0f ms)", maxLat);
         ImGui::PushStyleColor(ImGuiCol_PlotLines, kAccent);
@@ -156,6 +180,7 @@ void StatsOverlay::Draw(const OverlayInputs& in)
     if (ImGui::Button("Réinitialiser")) resetRequested_ = true;
     if (!exportResult_.empty()) ImGui::TextColored(kDim, "%s", exportResult_.c_str());
 
+    lastHeight_ = ImGui::GetCursorPosY() + ImGui::GetStyle().WindowPadding.y; // everything, even what is cut off
     ImGui::End();
     ImGui::PopStyleVar(2);
 }

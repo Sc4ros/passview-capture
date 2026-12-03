@@ -291,6 +291,44 @@ void UiLayer::DrawControlBar(const UiFrameInput& in, UiActions& out, float alpha
         ImGui::SameLine(0, S(8));
     };
 
+    // Generated frames (only when the option is on): lit while pictures are being computed,
+    // dim in standby. Click = settings, like the source.
+    if (settings_->frameGen) {
+        separator();
+        const bool active = in.frameGenActive;
+        const bool ia = settings_->frameGenQuality && in.rifeState != 3; // 3 = RIFE unavailable
+        const char* label = ia ? "30 → 60 · IA" : "30 → 60";
+        ImGui::PushFont(fonts_.semibold, size::Small);
+        const ImVec2 ts = ImGui::CalcTextSize(label);
+        ImGui::PopFont();
+        const float chipH = S(28);
+        const float w = S(26) + ts.x + S(12);
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        if (ImGui::InvisibleButton("##framegen", ImVec2(w, btn))) settingsOpen_ = !settingsOpen_;
+        const bool hov = ImGui::IsItemHovered();
+        std::string tip;
+        if (!active)
+            tip = "Images générées en veille : rien n'est ajouté (le jeu envoie plus de 30 images/s, ou image fixe).";
+        else if (in.frameGenRife)
+            tip = "Images générées actives : RIFE calcule une image sur deux (+33 ms).";
+        else if (settings_->frameGenQuality && in.rifeState == 1)
+            tip = "Images générées actives : méthode Rapide le temps que RIFE se charge.";
+        else if (settings_->frameGenQuality && in.rifeState == 3)
+            tip = "Images générées actives : RIFE indisponible, méthode Rapide (+17 ms).";
+        else
+            tip = "Images générées actives : une image sur deux est calculée (+17 ms).";
+        tip += " Touche G pour les désactiver.";
+        Tooltip(tip.c_str());
+        const ImVec2 c0(p.x, p.y + (btn - chipH) * 0.5f), c1(p.x + w, c0.y + chipH);
+        dl->AddRectFilled(c0, c1, active ? U32(color::Accent, hov ? 0.34f : 0.24f) : IM_COL32(255, 255, 255, hov ? 22 : 12),
+            chipH * 0.5f);
+        dl->AddRect(c0, c1, active ? U32(color::Accent, 0.65f) : IM_COL32(255, 255, 255, 26), chipH * 0.5f, 0, 1.0f);
+        Led(dl, ImVec2(p.x + S(14), p.y + btn * 0.5f), S(3.5f), U32(active ? color::AccentHover : color::TextFaint), active);
+        ImGui::PushFont(fonts_.semibold, size::Small);
+        dl->AddText(ImVec2(p.x + S(26), p.y + (btn - ts.y) * 0.5f), U32(active ? color::Text : color::TextDim), label);
+        ImGui::PopFont();
+    }
+
     // Volume of the card's sound.
     separator();
     {
