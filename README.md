@@ -123,6 +123,9 @@ La caméra virtuelle ne transporte que l'image. Pour le son dans OBS :
 - **Caméra virtuelle** : pause, renommage, désinstallation, installation pour tous les comptes
   (administrateur ; seulement si une application ne voit pas la caméra).
 - **Images générées (30 → 60 i/s)** dans Affichage, ou touche G : voir ci-dessous.
+- **Nouvelles versions** (Avancé) : au démarrage, PassView demande à GitHub si une version plus
+  récente existe (rien d'autre n'est envoyé). Si oui, un point apparaît sur la roue des réglages et
+  un bouton ouvre la page de téléchargement. Désactivable.
 
 ### Images générées (30 → 60 i/s)
 
@@ -149,6 +152,9 @@ Deux méthodes, au choix dans Affichage :
   adoucis), en un dixième de seconde environ. Jeu à 40, 45 ou 60 images/s, menus fluides, écran
   fixe : rien n'est calculé ni retardé (le voyant passe en « veille »). En veille, l'option coûte
   environ 0,1 ms.
+- **Le son suit l'image** : pendant que des images sont calculées, le son de la carte est retardé
+  d'autant (17 ou 33 ms), et revient sans retard en veille. Le passage se fait en jouant le son 2 %
+  plus lentement ou plus vite pendant 1 à 2 secondes : pas de coupure ni de saut.
 - Les changements de plan sont détectés : pas de mélange entre deux scènes.
 - Marche aussi avec les cartes qui envoient du MJPEG (images compressées).
 - Limites : autour des objets très rapides ou qui en cachent d'autres, de petits halos peuvent
@@ -279,6 +285,12 @@ Two methods, chosen in Settings › Display:
 - **It only engages for 30 fps games** (or lower: 20-25 fps get smoothed too), within about a tenth
   of a second. 40, 45 or 60 fps games, still screens: nothing is computed or delayed. While idle the
   option costs about 0.1 ms. Scene cuts are detected. Works with MJPEG cards too.
+- **Sound follows the picture**: while pictures are computed, the card's sound is delayed by the same
+  17 or 33 ms, and undelayed again in standby. The change is eased in (the sound plays 2% slower or
+  faster for 1-2 s): no gap, no skip.
+- **Update check** (Settings › Advanced, on by default): at startup PassView asks GitHub whether a
+  newer release exists, and sends nothing else. If so, a dot shows on the settings button and a
+  button opens the download page.
 - Limits: small halos may show around very fast or overlapping objects (mostly with Rapide).
 - **Virtual camera (OBS)**: by default it receives the real frames, unchanged and undelayed. To stream
   or record at a smooth 60 fps, also turn on **Settings › Camera › "Generated frames in the camera"**:

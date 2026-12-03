@@ -113,6 +113,7 @@ Settings LoadSettings()
         Read(j["virtualCamera"], "generatedFrames", s.virtualCamFrameGen);
         if (s.virtualCamName.empty()) s.virtualCamName = "PassView Camera";
     }
+    if (j.contains("updates") && j["updates"].is_object()) Read(j["updates"], "check", s.checkUpdates);
     if (j.contains("window") && j["window"].is_object()) {
         const json& w = j["window"];
         Read(w, "x", s.windowX);
@@ -160,6 +161,7 @@ bool SaveSettings(const Settings& s)
     };
     j["virtualCamera"] = {
         {"enabled", s.virtualCamEnabled}, {"name", s.virtualCamName}, {"generatedFrames", s.virtualCamFrameGen}};
+    j["updates"] = {{"check", s.checkUpdates}};
     j["window"] = {
         {"x", s.windowX},
         {"y", s.windowY},

@@ -105,6 +105,9 @@ int App::Run(const AppOptions& options)
     camera_.SetEnabled(settings_.virtualCamEnabled);
     camera_.Start();
 
+    // New version? Asked once in the background, never during test runs.
+    if (settings_.checkUpdates && options_.runSeconds <= 0 && options_.pipeline.testPattern.empty()) updates_.Start();
+
     // Sound: starts on its own as soon as the card's audio input shows up.
     audio_.SetVolume(settings_.volume, settings_.muted);
     audio_.Start(MakeAudioConfig(pipeline_.Status()));
@@ -423,6 +426,8 @@ void App::ApplyUiActions(const ui::UiActions& a)
         const auto dir = log::LogFilePath().parent_path();
         ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     }
+    if (a.openUpdatePage && !newVersion_.empty())
+        ShellExecuteW(nullptr, L"open", UpdateCheck::ReleasePage(newVersion_).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     if (a.exportCsv) ExportCsv();
     if (a.resetStats) stats_.Reset();
     if (a.volumeChanged) ApplyVolume();
@@ -621,8 +626,13 @@ void App::Tick(bool force)
     renderer_.DrawVideo(settings_.stretch ? ScaleMode::Stretch : ScaleMode::KeepAspect,
         settings_.frameGen && videoVisible ? displaySrv_.Get() : nullptr);
 
+    if (std::string v; updates_.TakeNewVersion(v)) {
+        newVersion_ = v;
+        ui_.ShowToast("Nouvelle version " + v + " disponible : Réglages pour la télécharger", ICON_DOWNLOAD, 6.0f);
+    }
     if (ui_.NeedsDeviceList()) devicesCache_ = pipeline_.Devices();
     ui::UiFrameInput in;
+    in.newVersion = newVersion_;
     in.device = renderer_.Device();
     in.status = &status;
     in.devices = &devicesCache_;

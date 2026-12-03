@@ -96,6 +96,8 @@ add_executable(PassView WIN32
     src/app/Window.cpp
     src/app/Window.h
     src/app/resource.h
+    src/app/UpdateCheck.cpp
+    src/app/UpdateCheck.h
     src/config/Settings.cpp
     src/config/Settings.h
     src/capture/CaptureTypes.cpp
@@ -185,7 +187,7 @@ target_link_libraries(PassView PRIVATE
     passview_rife
     d3d11 dxgi dxguid dwmapi
     mfplat mf mfreadwrite mfuuid
-    avrt shlwapi shell32 ole32 winmm windowscodecs cfgmgr32 propsys)
+    avrt shlwapi shell32 ole32 winmm windowscodecs cfgmgr32 propsys winhttp)
 # The camera DLL ships next to PassView.exe.
 add_dependencies(PassView PassViewCamera)
 

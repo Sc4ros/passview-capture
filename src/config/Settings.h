@@ -50,6 +50,9 @@ struct Settings {
     bool virtualCamFrameGen = false;
     std::string virtualCamName = "PassView Camera";
 
+    // Ask GitHub at startup whether a newer PassView exists (nothing else is sent).
+    bool checkUpdates = true;
+
     // Window
     int windowX = INT32_MIN, windowY = INT32_MIN, windowW = 0, windowH = 0;
     bool windowMaximized = false;

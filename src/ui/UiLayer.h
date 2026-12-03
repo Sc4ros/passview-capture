@@ -38,6 +38,7 @@ struct UiFrameInput {
     const AudioStatus* audio = nullptr;
     const std::vector<AudioDeviceInfo>* audioInputs = nullptr;  // only when NeedsDeviceList()
     const std::vector<AudioDeviceInfo>* audioOutputs = nullptr;
+    std::string newVersion; // newer PassView release on GitHub, empty = none (or not checked)
 };
 
 // What the user asked for this frame; App applies it.
@@ -49,6 +50,7 @@ struct UiActions {
     bool frameGenToggled = false;
     bool frameGenMethodChanged = false;
     bool openLogsFolder = false;
+    bool openUpdatePage = false; // release page of the newer version, in the browser
     bool exportCsv = false;
     bool resetStats = false;
 
@@ -83,7 +85,7 @@ public:
 
     void ToggleSettings() { settingsOpen_ = !settingsOpen_; NotifyActivity(); }
     bool CloseTopmost(); // Esc: closes the settings panel first. Returns true if it consumed the key.
-    void ShowToast(std::string text, const char* icon = nullptr);
+    void ShowToast(std::string text, const char* icon = nullptr, float seconds = 1.8f);
     void ForceWelcome() { welcomeDismissed_ = false; }
 
     void Draw(const UiFrameInput& in, UiActions& out);

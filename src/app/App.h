@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "app/CommandLine.h"
+#include "app/UpdateCheck.h"
 #include "app/Window.h"
 #include "audio/AudioDevices.h"
 #include "audio/AudioEngine.h"
@@ -56,6 +57,9 @@ private:
     void ExportCsv();
     void LogSummary();
 
+    // First member, so destroyed last: a check still running at exit is waited for once
+    // everything else (card, sound, camera) is already released.
+    UpdateCheck updates_;
     AppOptions options_;
     Settings settings_;
     bool persistSettings_ = true;
@@ -80,6 +84,7 @@ private:
     bool cameraBusy_ = false;
 
     AudioEngine audio_;
+    std::string newVersion_; // newer release found on GitHub (empty = none)
     std::wstring audioVideoLink_, audioVideoName_;
     std::vector<AudioDeviceInfo> audioInputs_, audioOutputs_;
     int64_t audioListQpc_ = 0;

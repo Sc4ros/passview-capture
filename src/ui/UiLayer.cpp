@@ -91,11 +91,11 @@ bool UiLayer::CloseTopmost()
     return false;
 }
 
-void UiLayer::ShowToast(std::string text, const char* icon)
+void UiLayer::ShowToast(std::string text, const char* icon, float seconds)
 {
     toast_ = std::move(text);
     toastIcon_ = icon;
-    toastTime_ = 1.8f;
+    toastTime_ = seconds;
 }
 
 void UiLayer::Draw(const UiFrameInput& in, UiActions& out)
@@ -406,7 +406,13 @@ void UiLayer::DrawControlBar(const UiFrameInput& in, UiActions& out, float alpha
         out.toggleFullscreen = true;
     }
     ImGui::SameLine();
-    if (IconButton("##settings", ICON_GEAR, btn, settingsOpen_, "Réglages (Ctrl+,)")) settingsOpen_ = !settingsOpen_;
+    const char* gearTip = in.newVersion.empty() ? "Réglages (Ctrl+,)" : "Réglages (Ctrl+,) · nouvelle version disponible";
+    if (IconButton("##settings", ICON_GEAR, btn, settingsOpen_, gearTip)) settingsOpen_ = !settingsOpen_;
+    if (!in.newVersion.empty()) { // a dot on the gear while a newer version waits in the settings
+        const ImVec2 r0 = ImGui::GetItemRectMin(), r1 = ImGui::GetItemRectMax();
+        dl->AddCircleFilled(ImVec2(r1.x - S(9), r0.y + S(9)), S(4.5f), U32(color::Accent));
+        dl->AddCircle(ImVec2(r1.x - S(9), r0.y + S(9)), S(4.5f), IM_COL32(17, 19, 26, 255), 0, S(1.5f));
+    }
 
     // (AllowWhenDisabled is only valid for IsItemHovered: ImGui rejects the whole call with it.)
     barHovered_ = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
@@ -448,6 +454,20 @@ void UiLayer::DrawSettingsPanel(const UiFrameInput& in, UiActions& out)
 
     ImGui::BeginChild("##scroll", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
     const float full = ImGui::GetContentRegionAvail().x - S(8); // keep air between controls and the scrollbar
+
+    // ---- Newer version on GitHub (only when the startup check found one)
+    if (!in.newVersion.empty()) {
+        ImGui::Dummy(ImVec2(0, S(6)));
+        ImGui::TextColored(color::AccentHover, ICON_DOWNLOAD "  PassView %s est disponible", in.newVersion.c_str());
+        ImGui::PushFont(nullptr, size::Small);
+        ImGui::PushStyleColor(ImGuiCol_Text, color::TextDim);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + full);
+        ImGui::TextWrapped("Tu as la version %s. La page de téléchargement s'ouvre dans ton navigateur.", PASSVIEW_VERSION);
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+        ImGui::PopFont();
+        if (PrimaryButton("Télécharger la nouvelle version", ImVec2(full, S(38)))) out.openUpdatePage = true;
+    }
 
     // ---- Video source
     SectionHeader("SOURCE VIDÉO");
@@ -649,6 +669,15 @@ void UiLayer::DrawSettingsPanel(const UiFrameInput& in, UiActions& out)
     if (Segmented("##dec", &dec, {"libjpeg-turbo", "Media Foundation"}, full)) {
         s.mjpegWithMediaFoundation = dec == 1;
         out.videoSourceChanged = out.settingsChanged = true;
+    }
+    ImGui::Dummy(ImVec2(0, S(4)));
+    ImGui::BeginGroup();
+    SettingLabel("Chercher les nouvelles versions", "Au démarrage, demande à GitHub si une version plus récente existe. Rien d'autre n'est envoyé.");
+    ImGui::EndGroup();
+    {
+        const float sw = ImGui::GetFrameHeight() * 0.82f * 1.75f;
+        ImGui::SameLine(full - sw);
+        if (ToggleSwitch("##updates", &s.checkUpdates)) out.settingsChanged = true;
     }
     ImGui::Dummy(ImVec2(0, S(6)));
     if (ImGui::Button(ICON_FOLDER_OPEN "  Ouvrir le dossier des journaux", ImVec2(full, 0))) out.openLogsFolder = true;
