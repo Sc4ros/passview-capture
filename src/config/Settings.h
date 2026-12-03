@@ -31,12 +31,16 @@ struct Settings {
     // Advanced
     bool mjpegWithMediaFoundation = false;
 
-    // Audio (step 4)
+    // Audio: the card's sound played on an output device. Empty ids = automatic
+    // (input: the card's own audio interface, output: Windows default device).
+    bool audioEnabled = true;
+    std::wstring audioInputId, audioInputName;
+    std::wstring audioOutputId, audioOutputName;
     float volume = 1.0f;
     bool muted = false;
 
-    // Virtual camera (step 3)
-    bool virtualCamEnabled = false;
+    // Virtual camera. Costs nothing while no application reads it.
+    bool virtualCamEnabled = true;
     std::string virtualCamName = "PassView Camera";
 
     // Window

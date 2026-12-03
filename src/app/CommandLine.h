@@ -14,6 +14,11 @@ struct AppOptions {
     bool fullscreen = false;
     bool showStats = false;
     double runSeconds = 0.0; // > 0: measure for N seconds, export CSV, quit (benchmark)
+
+    // Virtual camera registration, run in a separate (possibly elevated) PassView process.
+    enum class CameraCommand { None, Install, Uninstall } cameraCommand = CameraCommand::None;
+    bool cameraMachine = false; // false = current user only (no administrator rights)
+    std::wstring cameraName;
     std::string error;       // non-empty if the command line was invalid
 };
 

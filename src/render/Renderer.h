@@ -46,6 +46,8 @@ public:
     void DropFrame() { hasFrame_ = false; }
     void SetColorRange(ColorRangeOverride r) { colorRange_ = r; }
     bool HasFrame() const { return hasFrame_; }
+    // Current picture as RGBA at native size (input of the virtual camera).
+    ID3D11ShaderResourceView* FrameSrv() const { return hasFrame_ ? frameSrv_.Get() : nullptr; }
     uint32_t FrameWidth() const { return frameW_; }
     uint32_t FrameHeight() const { return frameH_; }
 

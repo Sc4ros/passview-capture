@@ -67,6 +67,12 @@ AppOptions ParseCommandLine()
             const std::wstring v = next();
             o.runSeconds = _wtof(v.c_str());
             if (o.runSeconds <= 0) o.error = "Durée invalide pour --run-seconds";
+        } else if (a == L"--camera-install" || a == L"--camera-uninstall") {
+            o.cameraCommand = a == L"--camera-install" ? AppOptions::CameraCommand::Install : AppOptions::CameraCommand::Uninstall;
+            const std::wstring scope = ToLower(next());
+            if (scope == L"machine") o.cameraMachine = true;
+            else if (scope != L"user") o.error = "Portée inconnue: " + Utf8(scope) + " (user ou machine)";
+            if (o.cameraCommand == AppOptions::CameraCommand::Install && i + 1 < argc) o.cameraName = argv[++i];
         } else {
             o.error = "Option inconnue: " + Utf8(argv[i]);
         }
@@ -89,6 +95,10 @@ Usage: PassView.exe [options]
   --fullscreen             Démarre en plein écran
   --stats                  Affiche l'overlay de mesure (F3) dès le démarrage
   --run-seconds <N>        Mesure pendant N secondes, exporte un CSV et quitte
+  --camera-install <user|machine> [nom]
+                           Installe la caméra virtuelle (user = sans droits admin)
+  --camera-uninstall <user|machine>
+                           Désinstalle la caméra virtuelle
 
 Raccourcis : F3 stats · F11 / double-clic plein écran · Échap quitter le plein écran · V VSync
 )";

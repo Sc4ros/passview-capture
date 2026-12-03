@@ -1,7 +1,7 @@
-﻿cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.25)
 
 project(PassView
-    VERSION 0.2.0
+    VERSION 0.3.0
     DESCRIPTION "Zero-latency capture card viewer & virtual camera for Windows"
     HOMEPAGE_URL "https://github.com/Sc4ros/passview-capture"
     LANGUAGES CXX)
@@ -23,12 +23,27 @@ find_package(nlohmann_json CONFIG REQUIRED)
 
 include(cmake/CompileShaders.cmake)
 
+option(PASSVIEW_BUILD_TOOLS "Build developer tools (camtest)" ON)
+
+# Shared version strings for the .rc files.
+set(PASSVIEW_VERSION_DEFS
+    PASSVIEW_VERSION="${PROJECT_VERSION}"
+    PASSVIEW_VERSION_STR="${PROJECT_VERSION}"
+    PASSVIEW_VERSION_RC=${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0)
+
+add_subdirectory(third_party/softcam)
+
 set(PASSVIEW_SHADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 passview_compile_shaders(
     SOURCE   "${CMAKE_CURRENT_SOURCE_DIR}/src/render/Shaders.hlsl"
     OUTPUT_DIR "${PASSVIEW_SHADER_DIR}"
     ENTRIES  VSFullscreen:vs_5_0 PSYuy2:ps_5_0 PSNv12:ps_5_0 PSPlanar:ps_5_0 PSBlit:ps_5_0
     OUT_HEADERS PASSVIEW_SHADER_HEADERS)
+passview_compile_shaders(
+    SOURCE   "${CMAKE_CURRENT_SOURCE_DIR}/src/vcam/CameraPack.hlsl"
+    OUTPUT_DIR "${PASSVIEW_SHADER_DIR}"
+    ENTRIES  CSPackBgr:cs_5_0
+    OUT_HEADERS PASSVIEW_CAMERA_SHADER_HEADERS)
 
 add_executable(PassView WIN32
     src/main.cpp
@@ -42,6 +57,10 @@ add_executable(PassView WIN32
     src/config/Settings.cpp
     src/config/Settings.h
     src/capture/CaptureTypes.cpp
+    src/audio/AudioDevices.cpp
+    src/audio/AudioDevices.h
+    src/audio/AudioEngine.cpp
+    src/audio/AudioEngine.h
     src/capture/CaptureTypes.h
     src/capture/DeviceEnum.cpp
     src/capture/DeviceEnum.h
@@ -76,11 +95,20 @@ add_executable(PassView WIN32
     src/util/Threading.cpp
     src/util/Threading.h
     src/util/Time.h
+    src/vcam/CameraIds.h
+    src/vcam/CameraOutput.cpp
+    src/vcam/CameraOutput.h
+    src/vcam/CameraPack.hlsl
+    src/vcam/CameraRegistration.cpp
+    src/vcam/CameraRegistration.h
+    src/vcam/PlaceholderImage.cpp
+    src/vcam/PlaceholderImage.h
     src/app/PassView.rc
     src/app/PassView.manifest
-    ${PASSVIEW_SHADER_HEADERS})
+    ${PASSVIEW_SHADER_HEADERS}
+    ${PASSVIEW_CAMERA_SHADER_HEADERS})
 
-set_source_files_properties(src/render/Shaders.hlsl PROPERTIES HEADER_FILE_ONLY TRUE)
+set_source_files_properties(src/render/Shaders.hlsl src/vcam/CameraPack.hlsl PROPERTIES HEADER_FILE_ONLY TRUE)
 
 target_include_directories(PassView PRIVATE src "${PASSVIEW_SHADER_DIR}")
 
@@ -88,7 +116,7 @@ target_compile_definitions(PassView PRIVATE
     UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS
     WIN32_LEAN_AND_MEAN NOMINMAX
     _WIN32_WINNT=0x0A00 WINVER=0x0A00 NTDDI_VERSION=0x0A00000C
-    PASSVIEW_VERSION="${PROJECT_VERSION}")
+    ${PASSVIEW_VERSION_DEFS})
 
 target_compile_options(PassView PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus /MP)
 # Keep symbols for Release crash dumps without bloating the exe.
@@ -99,6 +127,33 @@ target_link_libraries(PassView PRIVATE
     NanoSVG::nanosvg NanoSVG::nanosvgrast
     nlohmann_json::nlohmann_json
     $<IF:$<TARGET_EXISTS:libjpeg-turbo::turbojpeg-static>,libjpeg-turbo::turbojpeg-static,libjpeg-turbo::turbojpeg>
+    softcam_core
     d3d11 dxgi dxguid dwmapi
     mfplat mf mfreadwrite mfuuid
-    avrt shlwapi shell32 ole32 winmm)
+    avrt shlwapi shell32 ole32 winmm windowscodecs cfgmgr32 propsys)
+# The camera DLL ships next to PassView.exe.
+add_dependencies(PassView PassViewCamera)
+
+# ---------------------------------------------------------------------------------------------
+# PassViewCamera.dll: the DirectShow virtual webcam (patched Softcam filter).
+add_library(PassViewCamera SHARED
+    src/vcam/CameraDll.cpp
+    src/vcam/CameraIds.h
+    src/vcam/CameraResource.h
+    src/vcam/Placeholder.cpp
+    src/vcam/PlaceholderImage.cpp
+    src/vcam/PlaceholderImage.h
+    src/vcam/PassViewCamera.def
+    src/vcam/PassViewCamera.rc)
+target_include_directories(PassViewCamera PRIVATE src)
+target_compile_definitions(PassViewCamera PRIVATE ${PASSVIEW_VERSION_DEFS})
+target_compile_options(PassViewCamera PRIVATE /W4 /utf-8 /MP)
+target_link_options(PassViewCamera PRIVATE $<$<CONFIG:Release>:/DEBUG /OPT:REF /OPT:ICF>)
+target_link_libraries(PassViewCamera PRIVATE softcam_filter windowscodecs)
+# Same directory as PassView.exe: both targets live in this CMakeLists.
+
+if(PASSVIEW_BUILD_TOOLS)
+    add_executable(camtest tools/camtest/camtest.cpp)
+    target_compile_options(camtest PRIVATE /W3 /utf-8)
+    target_link_libraries(camtest PRIVATE softcam_baseclasses)
+endif()

@@ -14,6 +14,7 @@
 #include "util/HResult.h"
 #include "util/Log.h"
 #include "util/Strings.h"
+#include "vcam/CameraRegistration.h"
 
 namespace {
 
@@ -90,7 +91,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     }
 
     int rc = 0;
-    if (options.listModes) {
+    if (options.cameraCommand != pv::AppOptions::CameraCommand::None) {
+        rc = pv::ExecuteCameraCommand(options.cameraCommand == pv::AppOptions::CameraCommand::Install, options.cameraMachine,
+            options.cameraName);
+    } else if (options.listModes) {
         rc = ListModes();
     } else {
         pv::App app;

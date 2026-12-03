@@ -291,35 +291,70 @@ void UiLayer::DrawControlBar(const UiFrameInput& in, UiActions& out, float alpha
         ImGui::SameLine(0, S(8));
     };
 
-    // Volume (audio arrives in a later version: shown, not yet active).
+    // Volume of the card's sound.
     separator();
-    ImGui::BeginDisabled(true);
-    const char* volIcon = settings_->muted || settings_->volume <= 0.0f ? ICON_VOLUME_XMARK
-                        : settings_->volume < 0.5f                     ? ICON_VOLUME_LOW
-                                                                       : ICON_VOLUME_HIGH;
-    IconButton("##mute", volIcon, btn, false, "Son de la carte : bientôt disponible");
-    ImGui::SameLine(0, S(2));
-    vcenter(btn);
-    SlimSlider("##vol", &settings_->volume, S(88), btn);
-    Tooltip("Son de la carte : bientôt disponible");
-    ImGui::EndDisabled();
-
-    // Virtual camera (next step): button with its LED.
-    separator();
-    ImGui::BeginDisabled(true);
     {
+        const AudioStatus* au = in.audio;
+        const bool audioOn = settings_->audioEnabled;
+        const char* volIcon = !audioOn || settings_->muted || settings_->volume <= 0.0f ? ICON_VOLUME_XMARK
+                            : settings_->volume < 0.5f                                  ? ICON_VOLUME_LOW
+                                                                                        : ICON_VOLUME_HIGH;
+        std::string tip = settings_->muted ? "Rétablir le son (M)" : "Couper le son (M)";
+        if (!audioOn) tip = "Son désactivé dans les réglages";
+        else if (au && au->state != AudioState::Running && !au->message.empty()) tip = au->message;
+        if (IconButton("##mute", volIcon, btn, false, tip.c_str()) && audioOn) {
+            settings_->muted = !settings_->muted;
+            out.volumeChanged = out.settingsChanged = true;
+        }
+        ImGui::SameLine(0, S(2));
+        vcenter(btn);
+        ImGui::BeginDisabled(!audioOn);
+        float v = settings_->muted ? 0.0f : settings_->volume;
+        if (SlimSlider("##vol", &v, S(88), btn)) {
+            settings_->volume = v;
+            settings_->muted = v <= 0.0f;
+            out.volumeChanged = out.settingsChanged = true;
+        }
+        Tooltip(std::format("Volume : {} %", static_cast<int>(std::lround(settings_->volume * 100))).c_str());
+        ImGui::EndDisabled();
+    }
+
+    // Virtual camera: LED + name. Green = an app (OBS...) is reading it.
+    separator();
+    {
+        const CameraStatus* cam = in.camera;
+        const bool installed = in.cameraInstall && in.cameraInstall->Installed();
+        const bool on = settings_->virtualCamEnabled;
+        const bool reading = cam && cam->connected;
         const char* label = "Caméra virtuelle";
         const float w = S(30) + ImGui::CalcTextSize(ICON_VIDEO).x + S(8) + ImGui::CalcTextSize(label).x + S(14);
         const ImVec2 p = ImGui::GetCursorScreenPos();
-        ImGui::InvisibleButton("##vcam", ImVec2(w, btn));
-        Tooltip("Caméra virtuelle pour OBS : bientôt disponible");
-        const float a = ImGui::GetStyle().DisabledAlpha;
-        Led(dl, ImVec2(p.x + S(16), p.y + btn * 0.5f), S(4), U32(color::TextFaint, a), false);
+        ImGui::BeginDisabled(in.cameraBusy);
+        if (ImGui::InvisibleButton("##vcam", ImVec2(w, btn))) {
+            if (!installed) out.cameraInstall = true;
+            else {
+                settings_->virtualCamEnabled = !on;
+                out.cameraToggled = out.settingsChanged = true;
+            }
+        }
+        const bool hov = ImGui::IsItemHovered();
+        std::string tip;
+        if (in.cameraBusy) tip = "Installation de la caméra virtuelle…";
+        else if (!installed) tip = "Installer la caméra virtuelle pour OBS (un clic, sans droits administrateur)";
+        else if (!on) tip = "Caméra virtuelle en pause : clic pour renvoyer l'image";
+        else if (reading) tip = "Une application (OBS…) lit la caméra · clic pour mettre en pause";
+        else tip = "Prête : ajoute « " + Utf8(in.cameraInstall->Name()) + " » dans OBS · clic pour mettre en pause";
+        if (cam && !cam->problem.empty()) tip = cam->problem;
+        Tooltip(tip.c_str());
+        ImGui::EndDisabled();
+        if (hov) dl->AddRectFilled(p, ImVec2(p.x + w, p.y + btn), IM_COL32(255, 255, 255, 18), btn * 0.5f);
+        const ImVec4 led = !installed || !on ? color::TextFaint : reading ? color::Good : color::Accent;
+        Led(dl, ImVec2(p.x + S(16), p.y + btn * 0.5f), S(4), U32(led), installed && on && reading);
         const float ty = p.y + (btn - ImGui::GetFontSize()) * 0.5f;
-        dl->AddText(ImVec2(p.x + S(30), ty), U32(color::TextDim, a), ICON_VIDEO);
-        dl->AddText(ImVec2(p.x + S(30) + ImGui::CalcTextSize(ICON_VIDEO).x + S(8), ty), U32(color::TextDim, a), label);
+        const ImU32 tc = U32(installed && on ? color::Text : color::TextDim);
+        dl->AddText(ImVec2(p.x + S(30), ty), tc, ICON_VIDEO);
+        dl->AddText(ImVec2(p.x + S(30) + ImGui::CalcTextSize(ICON_VIDEO).x + S(8), ty), tc, label);
     }
-    ImGui::EndDisabled();
 
     separator();
     ImGui::SetCursorPosY(y0);
@@ -512,23 +547,8 @@ void UiLayer::DrawSettingsPanel(const UiFrameInput& in, UiActions& out)
         if (ToggleSwitch("##stats", &s.showStats)) out.settingsChanged = true;
     }
 
-    // ---- Audio (later step)
-    SectionHeader("AUDIO", "bientôt");
-    ImGui::BeginDisabled(true);
-    ImGui::TextUnformatted("Périphérique audio");
-    ImGui::SetNextItemWidth(full);
-    if (ImGui::BeginCombo("##audio", "Entrée audio de la carte")) ImGui::EndCombo();
-    ImGui::EndDisabled();
-
-    // ---- Virtual camera (later step)
-    SectionHeader("CAMÉRA VIRTUELLE", "bientôt");
-    ImGui::BeginDisabled(true);
-    ImGui::TextUnformatted("Nom dans OBS");
-    char name[64]{};
-    strncpy_s(name, s.virtualCamName.c_str(), _TRUNCATE);
-    ImGui::SetNextItemWidth(full);
-    ImGui::InputText("##vcamname", name, sizeof(name));
-    ImGui::EndDisabled();
+    DrawAudioSection(in, out, full);
+    DrawCameraSection(in, out, full);
 
     // ---- Advanced
     SectionHeader("AVANCÉ");
@@ -555,6 +575,211 @@ void UiLayer::DrawSettingsPanel(const UiFrameInput& in, UiActions& out)
     ImGui::End();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(3);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Settings: audio
+
+namespace {
+
+// Right-aligned switch on the same line as a SettingLabel group.
+bool RightSwitch(const char* id, bool* v, float full)
+{
+    const float sw = ImGui::GetFrameHeight() * 0.82f * 1.75f;
+    ImGui::SameLine(full - sw);
+    return ToggleSwitch(id, v);
+}
+
+// Combo listing audio endpoints, with an automatic first entry. Returns true on change.
+bool AudioCombo(const char* id, const char* autoLabel, const std::vector<AudioDeviceInfo>* list, std::wstring& selId,
+    std::wstring& selName, float width)
+{
+    std::string preview = selId.empty() ? std::string(autoLabel) : Utf8(selName.empty() ? selId : selName);
+    bool changed = false;
+    ImGui::SetNextItemWidth(width);
+    if (ImGui::BeginCombo(id, preview.c_str(), ImGuiComboFlags_HeightLarge)) {
+        if (ImGui::Selectable(autoLabel, selId.empty())) {
+            selId.clear();
+            selName.clear();
+            changed = true;
+        }
+        if (list) {
+            for (const auto& d : *list) {
+                ImGui::PushID(Utf8(d.id).c_str());
+                const std::string label = Utf8(d.name) + (d.isDefault ? "  (par défaut)" : "");
+                if (ImGui::Selectable(label.c_str(), d.id == selId)) {
+                    selId = d.id;
+                    selName = d.name;
+                    changed = true;
+                }
+                ImGui::PopID();
+            }
+        }
+        ImGui::EndCombo();
+    }
+    return changed;
+}
+
+} // namespace
+
+void UiLayer::DrawAudioSection(const UiFrameInput& in, UiActions& out, float full)
+{
+    Settings& s = *settings_;
+    SectionHeader("AUDIO");
+
+    ImGui::BeginGroup();
+    SettingLabel("Jouer le son de la carte", "Le son de la console sort sur tes haut-parleurs ou ton casque.");
+    ImGui::EndGroup();
+    if (RightSwitch("##audioOn", &s.audioEnabled, full)) out.audioChanged = out.settingsChanged = true;
+
+    ImGui::BeginDisabled(!s.audioEnabled);
+    ImGui::Dummy(ImVec2(0, S(4)));
+    ImGui::TextUnformatted("Entrée (son de la carte)");
+    if (AudioCombo("##audioIn", "Automatique : entrée audio de la carte", in.audioInputs, s.audioInputId, s.audioInputName, full))
+        out.audioChanged = out.settingsChanged = true;
+    ImGui::TextUnformatted("Sortie");
+    if (AudioCombo("##audioOut", "Sortie par défaut de Windows", in.audioOutputs, s.audioOutputId, s.audioOutputName, full))
+        out.audioChanged = out.settingsChanged = true;
+
+    // Live state: LED + text + level meter.
+    if (const AudioStatus* au = in.audio) {
+        const bool running = au->state == AudioState::Running;
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const ImVec4 led = running ? color::Good : au->state == AudioState::Error ? color::Bad : color::Warn;
+        Led(ImGui::GetWindowDrawList(), ImVec2(p.x + S(5), p.y + ImGui::GetTextLineHeight() * 0.5f), S(3.5f), U32(led), running);
+        ImGui::SetCursorScreenPos(ImVec2(p.x + S(16), p.y));
+        ImGui::PushFont(nullptr, size::Small);
+        ImGui::PushStyleColor(ImGuiCol_Text, color::TextDim);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + full - S(16));
+        std::string line;
+        if (!s.audioEnabled) line = "Son désactivé";
+        else if (running) line = std::format("{} → {} · {:.0f} ms en file", Utf8(au->inputName), Utf8(au->outputName), au->bufferedMs);
+        else line = au->message.empty() ? "Démarrage…" : au->message;
+        ImGui::TextWrapped("%s", line.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+        ImGui::PopFont();
+        if (running && au->level >= 0.0f) {
+            const ImVec2 m = ImGui::GetCursorScreenPos();
+            const float h = S(4);
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddRectFilled(ImVec2(m.x + S(16), m.y), ImVec2(m.x + full, m.y + h), IM_COL32(255, 255, 255, 20), h);
+            // Perceptual scale: -60 dB .. 0 dB.
+            const float db = au->level > 0.0f ? 20.0f * std::log10(au->level) : -60.0f;
+            const float t = std::clamp((db + 60.0f) / 60.0f, 0.0f, 1.0f);
+            if (t > 0.0f)
+                dl->AddRectFilled(ImVec2(m.x + S(16), m.y), ImVec2(m.x + S(16) + (full - S(16)) * t, m.y + h),
+                    U32(t > 0.95f ? color::Warn : color::Good), h);
+            ImGui::Dummy(ImVec2(full, h + S(2)));
+        }
+    }
+    ImGui::PushFont(nullptr, size::Small);
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + full);
+    ImGui::TextColored(color::TextFaint,
+        "Pour OBS : ajoute une source « Capture audio entrant » sur l'entrée audio de la carte (voir le guide OBS).");
+    ImGui::PopTextWrapPos();
+    ImGui::PopFont();
+    ImGui::EndDisabled();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Settings: virtual camera
+
+void UiLayer::DrawCameraSection(const UiFrameInput& in, UiActions& out, float full)
+{
+    Settings& s = *settings_;
+    const CameraInstallInfo info = in.cameraInstall ? *in.cameraInstall : CameraInstallInfo{};
+    const bool installed = info.Installed();
+    SectionHeader("CAMÉRA VIRTUELLE");
+
+    // State line
+    {
+        const CameraStatus* cam = in.camera;
+        std::string line;
+        ImVec4 led = color::TextFaint;
+        bool glow = false;
+        if (in.cameraBusy) {
+            line = "Opération en cours…";
+            led = color::Warn;
+        } else if (!installed) {
+            line = (info.user || info.machine) ? "Installation abîmée : réinstalle-la." : "Pas encore installée.";
+            led = color::Warn;
+        } else if (cam && !cam->problem.empty()) {
+            line = cam->problem;
+            led = color::Bad;
+        } else if (!s.virtualCamEnabled) {
+            line = "En pause : OBS affiche « Pas de signal ».";
+        } else if (cam && cam->connected) {
+            line = "Une application lit la caméra (OBS, Discord…).";
+            led = color::Good;
+            glow = true;
+        } else {
+            line = "Prête. Aucune application ne la lit pour l'instant.";
+            led = color::Accent;
+        }
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        Led(ImGui::GetWindowDrawList(), ImVec2(p.x + S(5), p.y + ImGui::GetTextLineHeight() * 0.5f), S(3.5f), U32(led), glow);
+        ImGui::SetCursorScreenPos(ImVec2(p.x + S(16), p.y));
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + full - S(16));
+        ImGui::TextWrapped("%s", line.c_str());
+        ImGui::PopTextWrapPos();
+    }
+
+    ImGui::BeginDisabled(in.cameraBusy);
+    if (installed) {
+        ImGui::Dummy(ImVec2(0, S(4)));
+        ImGui::BeginGroup();
+        SettingLabel("Envoyer l'image", "Coupe pour masquer le jeu dans OBS sans fermer PassView.");
+        ImGui::EndGroup();
+        if (RightSwitch("##camOn", &s.virtualCamEnabled, full)) out.cameraToggled = out.settingsChanged = true;
+    }
+
+    ImGui::Dummy(ImVec2(0, S(4)));
+    ImGui::TextUnformatted("Nom dans OBS");
+    if (!cameraNameInit_) {
+        strncpy_s(cameraNameBuf_, s.virtualCamName.c_str(), _TRUNCATE);
+        cameraNameInit_ = true;
+    }
+    const float applyW = S(96);
+    ImGui::SetNextItemWidth(full - applyW - S(6));
+    ImGui::InputText("##vcamname", cameraNameBuf_, sizeof(cameraNameBuf_));
+    ImGui::SameLine(0, S(6));
+    const std::string typed = cameraNameBuf_;
+    const bool nameChanged = !typed.empty() && typed != s.virtualCamName;
+    const bool needsRename = installed && Utf8(info.Name()) != typed && !typed.empty();
+    ImGui::BeginDisabled(!(nameChanged || needsRename));
+    if (ImGui::Button(installed ? "Renommer" : "OK", ImVec2(applyW, 0))) {
+        s.virtualCamName = typed;
+        out.settingsChanged = true;
+        if (installed) out.cameraInstall = true;
+    }
+    ImGui::EndDisabled();
+    Tooltip("Après un changement de nom, choisis à nouveau la caméra dans OBS.");
+
+    ImGui::Dummy(ImVec2(0, S(6)));
+    if (!installed) {
+        if (PrimaryButton(ICON_DOWNLOAD "  Installer la caméra virtuelle", ImVec2(full, S(40)))) out.cameraInstall = true;
+        ImGui::PushFont(nullptr, size::Small);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + full);
+        ImGui::TextColored(color::TextFaint, "Pour ton compte Windows, sans droits administrateur. Visible dans OBS, Discord, Teams, Zoom…");
+        ImGui::PopTextWrapPos();
+        ImGui::PopFont();
+    } else {
+        if (ImGui::Button(ICON_TRASH "  Désinstaller la caméra virtuelle", ImVec2(full, 0))) out.cameraUninstall = true;
+    }
+    if (!info.machine) {
+        if (ImGui::Button(ICON_SHIELD "  Installer pour tous les comptes (admin)", ImVec2(full, 0))) out.cameraInstallMachine = true;
+        Tooltip("Seulement si une application ne voit pas la caméra installée pour ton compte.");
+    }
+    ImGui::EndDisabled();
+
+    ImGui::PushFont(nullptr, size::Small);
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + full);
+    ImGui::TextColored(color::TextFaint,
+        "Image fixe en 1920 × 1080 (bandes noires si besoin). Dans OBS : Sources > + > Périphérique de capture vidéo > « %s ».",
+        installed ? Utf8(info.Name()).c_str() : s.virtualCamName.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::PopFont();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -643,6 +868,8 @@ void UiLayer::DrawWelcome(const UiFrameInput& in, UiActions& out)
         settings_->firstRunDone = true;
         welcomeDismissed_ = true;
         out.settingsChanged = true;
+        // The virtual camera is ready for OBS right away (per-user install, no UAC prompt).
+        if (in.cameraInstall && !in.cameraInstall->Installed() && settings_->virtualCamEnabled) out.cameraInstall = true;
     }
     ImGui::PopFont();
 

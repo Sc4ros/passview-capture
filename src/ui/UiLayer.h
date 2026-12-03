@@ -7,7 +7,11 @@
 #include <vector>
 
 #include "app/resource.h"
+#include "audio/AudioDevices.h"
+#include "audio/AudioEngine.h"
 #include "config/Settings.h"
+#include "vcam/CameraOutput.h"
+#include "vcam/CameraRegistration.h"
 #include "pipeline/VideoPipeline.h"
 #include "ui/StatsOverlay.h"
 #include "ui/SvgTexture.h"
@@ -23,6 +27,13 @@ struct UiFrameInput {
     bool videoVisible = false;
     bool fullscreen = false;
     OverlayInputs overlay;
+
+    const CameraStatus* camera = nullptr;
+    const CameraInstallInfo* cameraInstall = nullptr;
+    bool cameraBusy = false; // an install/uninstall is running
+    const AudioStatus* audio = nullptr;
+    const std::vector<AudioDeviceInfo>* audioInputs = nullptr;  // only when NeedsDeviceList()
+    const std::vector<AudioDeviceInfo>* audioOutputs = nullptr;
 };
 
 // What the user asked for this frame; App applies it.
@@ -34,6 +45,13 @@ struct UiActions {
     bool openLogsFolder = false;
     bool exportCsv = false;
     bool resetStats = false;
+
+    bool audioChanged = false;  // enabled / input / output → reconfigure audio
+    bool volumeChanged = false; // volume / mute
+    bool cameraToggled = false; // send or stop the picture
+    bool cameraInstall = false; // (re)register for this account with settings name
+    bool cameraInstallMachine = false;
+    bool cameraUninstall = false;
 };
 
 // Everything drawn on top of the video. When the video plays and the mouse is idle,
@@ -70,6 +88,11 @@ private:
     void DrawSettingsPanel(const UiFrameInput& in, UiActions& out);
     void DrawWelcome(const UiFrameInput& in, UiActions& out);
     void DrawToast(float dt);
+    void DrawAudioSection(const UiFrameInput& in, UiActions& out, float full);
+    void DrawCameraSection(const UiFrameInput& in, UiActions& out, float full);
+
+    char cameraNameBuf_[64]{};
+    bool cameraNameInit_ = false;
 
     Settings* settings_ = nullptr;
     Fonts fonts_;

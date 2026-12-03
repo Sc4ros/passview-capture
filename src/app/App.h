@@ -2,16 +2,24 @@
 
 #include <windows.h>
 
+#include <atomic>
+#include <mutex>
 #include <optional>
+#include <string>
+#include <thread>
 #include <vector>
 
 #include "app/CommandLine.h"
 #include "app/Window.h"
+#include "audio/AudioDevices.h"
+#include "audio/AudioEngine.h"
 #include "config/Settings.h"
 #include "pipeline/LatencyStats.h"
 #include "pipeline/VideoPipeline.h"
 #include "render/Renderer.h"
 #include "ui/UiLayer.h"
+#include "vcam/CameraOutput.h"
+#include "vcam/CameraRegistration.h"
 
 namespace pv {
 
@@ -28,6 +36,13 @@ private:
     bool OnKey(WPARAM key);
 
     PipelineConfig MakePipelineConfig() const;
+    AudioConfig MakeAudioConfig(const PipelineStatus& status) const;
+    void UpdateAudio(const PipelineStatus& status);
+    void ApplyVolume();
+    // Virtual camera registration runs in a helper process, on a worker thread.
+    void StartCameraJob(bool install, bool machine, bool silent);
+    void PollCameraJob();
+    void RefreshCameraInstall();
     void Tick(bool force);
     void ApplyUiActions(const ui::UiActions& a);
     void UpdateCursor();
@@ -46,6 +61,20 @@ private:
     LatencyStats stats_;
     ui::UiLayer ui_;
     std::vector<DeviceEntry> devicesCache_;
+
+    CameraOutput camera_;
+    CameraInstallInfo cameraInstall_;
+    std::thread cameraJob_;
+    std::atomic<bool> cameraJobDone_{false};
+    HRESULT cameraJobResult_ = S_OK;
+    bool cameraJobInstall_ = false;
+    bool cameraJobSilent_ = false;
+    bool cameraBusy_ = false;
+
+    AudioEngine audio_;
+    std::wstring audioVideoLink_, audioVideoName_;
+    std::vector<AudioDeviceInfo> audioInputs_, audioOutputs_;
+    int64_t audioListQpc_ = 0;
 
     bool resizePending_ = false;
     bool imguiReady_ = false;

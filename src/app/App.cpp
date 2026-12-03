@@ -90,6 +90,20 @@ int App::Run(const AppOptions& options)
 
     pipeline_.Start(MakePipelineConfig());
 
+    // Virtual camera: (re)register it for this account if this version's DLL is not the
+    // registered one (first run after an update), then start feeding it.
+    RefreshCameraInstall();
+    if (options.runSeconds <= 0 && cameraInstall_.user && !UserCameraIsCurrent(cameraInstall_)) {
+        log::Info("Caméra virtuelle: mise à jour de l'enregistrement");
+        StartCameraJob(true, false, true);
+    }
+    camera_.SetEnabled(settings_.virtualCamEnabled);
+    camera_.Start();
+
+    // Sound: starts on its own as soon as the card's audio input shows up.
+    audio_.SetVolume(settings_.volume, settings_.muted);
+    audio_.Start(MakeAudioConfig(pipeline_.Status()));
+
     const int64_t start = time::Now();
     const HANDLE frameEvent = pipeline_.FrameReadyEvent();
     bool running = true;
@@ -119,6 +133,9 @@ int App::Run(const AppOptions& options)
         }
     }
 
+    audio_.Stop();
+    camera_.Stop();
+    if (cameraJob_.joinable()) cameraJob_.join();
     pipeline_.Stop();
     ShutdownGraphics();
     SaveSettingsNow(false);
@@ -156,11 +173,14 @@ bool App::InitGraphics()
 {
     if (FAILED(renderer_.Init(window_.Handle()))) return false;
     InitImGui();
+    if (!camera_.InitGpu(renderer_.Device(), renderer_.Context()))
+        log::Warn("Caméra virtuelle: initialisation GPU impossible, OBS affichera « Pas de signal »");
     return true;
 }
 
 void App::ShutdownGraphics()
 {
+    camera_.ReleaseGpu();
     ui_.ReleaseGpu();
     if (imguiReady_) {
         ImGui_ImplDX11_Shutdown();
@@ -242,6 +262,7 @@ bool App::OnKey(WPARAM key)
     case 'M':
         if (ctrl) return false;
         settings_.muted = !settings_.muted;
+        ApplyVolume();
         ui_.ShowToast(settings_.muted ? "Son coupé" : "Son rétabli", settings_.muted ? ICON_VOLUME_XMARK : ICON_VOLUME_HIGH);
         MarkSettingsDirty();
         return true;
@@ -358,6 +379,93 @@ void App::ApplyUiActions(const ui::UiActions& a)
     }
     if (a.exportCsv) ExportCsv();
     if (a.resetStats) stats_.Reset();
+    if (a.volumeChanged) ApplyVolume();
+    if (a.audioChanged) audio_.Configure(MakeAudioConfig(pipeline_.Status()));
+    if (a.cameraToggled) {
+        camera_.SetEnabled(settings_.virtualCamEnabled);
+        ui_.ShowToast(settings_.virtualCamEnabled ? "Caméra virtuelle : image envoyée" : "Caméra virtuelle en pause",
+            ICON_VIDEO);
+    }
+    if (!cameraBusy_) {
+        if (a.cameraUninstall) StartCameraJob(false, false, false);
+        else if (a.cameraInstallMachine) StartCameraJob(true, true, false);
+        // A rename keeps the scope the camera is installed in.
+        else if (a.cameraInstall) StartCameraJob(true, cameraInstall_.machine && !cameraInstall_.user, false);
+    }
+}
+
+AudioConfig App::MakeAudioConfig(const PipelineStatus& status) const
+{
+    AudioConfig c;
+    c.enabled = settings_.audioEnabled && options_.runSeconds <= 0;
+    c.inputId = settings_.audioInputId;
+    c.outputId = settings_.audioOutputId;
+    c.videoLink = status.deviceLink;
+    c.videoName = status.deviceName;
+    return c;
+}
+
+void App::UpdateAudio(const PipelineStatus& status)
+{
+    // The automatic input follows the video card: reconfigure when the card changes.
+    if (status.deviceLink == audioVideoLink_ && status.deviceName == audioVideoName_) return;
+    audioVideoLink_ = status.deviceLink;
+    audioVideoName_ = status.deviceName;
+    audio_.Configure(MakeAudioConfig(status));
+}
+
+void App::ApplyVolume()
+{
+    audio_.SetVolume(settings_.volume, settings_.muted);
+}
+
+void App::RefreshCameraInstall()
+{
+    cameraInstall_ = QueryCameraInstall();
+}
+
+void App::StartCameraJob(bool install, bool machine, bool silent)
+{
+    if (cameraBusy_) return;
+    if (cameraJob_.joinable()) cameraJob_.join();
+    cameraBusy_ = true;
+    cameraJobDone_ = false;
+    cameraJobInstall_ = install;
+    cameraJobSilent_ = silent;
+    const std::wstring name = Wide(settings_.virtualCamName);
+    const bool alsoMachine = !install && cameraInstall_.machine; // uninstall everywhere
+    const bool user = !install ? cameraInstall_.user || !cameraInstall_.machine : !machine;
+    cameraJob_ = std::thread([this, install, machine, name, alsoMachine, user] {
+        HRESULT hr = S_OK;
+        if (install) {
+            hr = RunCameraHelper(true, machine, name);
+        } else {
+            if (user) hr = RunCameraHelper(false, false, name);
+            if (SUCCEEDED(hr) && alsoMachine) hr = RunCameraHelper(false, true, name);
+        }
+        cameraJobResult_ = hr;
+        cameraJobDone_ = true;
+        PostMessageW(window_.Handle(), WM_NULL, 0, 0); // wake the loop
+    });
+}
+
+void App::PollCameraJob()
+{
+    if (!cameraBusy_ || !cameraJobDone_) return;
+    if (cameraJob_.joinable()) cameraJob_.join();
+    cameraBusy_ = false;
+    RefreshCameraInstall();
+    const HRESULT hr = cameraJobResult_;
+    if (SUCCEEDED(hr)) {
+        log::Info("Caméra virtuelle {}: {}", cameraJobInstall_ ? "installée" : "désinstallée", Utf8(cameraInstall_.Name()));
+        if (!cameraJobSilent_)
+            ui_.ShowToast(cameraJobInstall_ ? "Caméra « " + Utf8(cameraInstall_.Name()) + " » prête pour OBS"
+                                            : std::string("Caméra virtuelle désinstallée"),
+                ICON_CHECK);
+    } else {
+        log::Error("Caméra virtuelle: {}", HrToString(hr));
+        if (!cameraJobSilent_ || cameraJobInstall_) ui_.ShowToast(DescribeCameraResult(hr), ICON_TRIANGLE_EXCLAMATION);
+    }
 }
 
 void App::Tick(bool force)
@@ -369,7 +477,9 @@ void App::Tick(bool force)
     const YuvFrame* yuv = raw ? nullptr : pipeline_.AcquireDecodedFrame();
     const bool newFrame = raw.has_value() || yuv != nullptr;
 
+    PollCameraJob();
     const PipelineStatus status = pipeline_.Status();
+    UpdateAudio(status);
     const bool streaming = status.state == PipelineState::Streaming;
     const int64_t now = time::Now();
     const double sinceRender = time::ToMs(now - lastRenderQpc_);
@@ -432,6 +542,24 @@ void App::Tick(bool force)
     in.overlay.tearingSupported = renderer_.TearingSupported();
     in.overlay.fullscreen = window_.IsFullscreen();
     in.overlay.gpuName = renderer_.AdapterName();
+    const CameraStatus camStatus = camera_.Status();
+    const AudioStatus audioStatus = audio_.Status();
+    in.camera = &camStatus;
+    in.cameraInstall = &cameraInstall_;
+    in.cameraBusy = cameraBusy_;
+    in.audio = &audioStatus;
+    if (ui_.NeedsDeviceList()) {
+        // Audio endpoints change rarely: listing them once a second is plenty.
+        if (!audioListQpc_ || time::ToMs(now - audioListQpc_) > 1000.0) {
+            audioInputs_ = EnumerateAudioDevices(true);
+            audioOutputs_ = EnumerateAudioDevices(false);
+            audioListQpc_ = now;
+        }
+    } else {
+        audioListQpc_ = 0;
+    }
+    in.audioInputs = &audioInputs_;
+    in.audioOutputs = &audioOutputs_;
     ui::UiActions actions;
     ui_.Draw(in, actions);
 
@@ -449,6 +577,7 @@ void App::Tick(bool force)
     }
 
     // Everything below happens after Present: it can never delay the picture.
+    if (newFrame && submitted) camera_.Submit(renderer_.FrameSrv(), renderer_.FrameWidth(), renderer_.FrameHeight());
     ApplyUiActions(actions);
     UpdateCursor();
 

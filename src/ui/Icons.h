@@ -28,3 +28,9 @@
 #define ICON_LOCK "\xef\x80\xa3"                 // U+f023
 #define ICON_CIRCLE_INFO "\xef\x81\x9a"          // U+f05a
 #define ICON_SLIDERS "\xef\x87\x9e"              // U+f1de
+#define ICON_TRASH "\xef\x8b\xad"               // U+f2ed trash-can
+#define ICON_DOWNLOAD "\xef\x80\x99"            // U+f019
+#define ICON_PEN "\xef\x8c\x84"                 // U+f304
+#define ICON_SHIELD "\xef\x8f\xad"              // U+f3ed shield-halved
+#define ICON_HEADPHONES "\xef\x80\xa5"          // U+f025
+#define ICON_MICROPHONE "\xef\x84\xb0"          // U+f130

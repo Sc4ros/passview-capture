@@ -93,8 +93,14 @@ Settings LoadSettings()
                                           : ColorRangeOverride::Auto;
     }
     if (j.contains("audio") && j["audio"].is_object()) {
-        Read(j["audio"], "volume", s.volume);
-        Read(j["audio"], "muted", s.muted);
+        const json& a = j["audio"];
+        Read(a, "enabled", s.audioEnabled);
+        ReadW(a, "inputId", s.audioInputId);
+        ReadW(a, "inputName", s.audioInputName);
+        ReadW(a, "outputId", s.audioOutputId);
+        ReadW(a, "outputName", s.audioOutputName);
+        Read(a, "volume", s.volume);
+        Read(a, "muted", s.muted);
         s.volume = std::clamp(s.volume, 0.0f, 1.0f);
     }
     if (j.contains("virtualCamera") && j["virtualCamera"].is_object()) {
@@ -136,7 +142,15 @@ bool SaveSettings(const Settings& s)
         {"showStats", s.showStats},
         {"colorRange", RangeName(s.colorRange)},
     };
-    j["audio"] = {{"volume", s.volume}, {"muted", s.muted}};
+    j["audio"] = {
+        {"enabled", s.audioEnabled},
+        {"inputId", Utf8(s.audioInputId)},
+        {"inputName", Utf8(s.audioInputName)},
+        {"outputId", Utf8(s.audioOutputId)},
+        {"outputName", Utf8(s.audioOutputName)},
+        {"volume", s.volume},
+        {"muted", s.muted},
+    };
     j["virtualCamera"] = {{"enabled", s.virtualCamEnabled}, {"name", s.virtualCamName}};
     j["window"] = {
         {"x", s.windowX},
