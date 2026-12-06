@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "CSRifeDown.h"
+#include "CSRifeOverlay.h"
 #include "CSRifeWarp.h"
 #include "render/RifeEngine.h"
 #include "util/HResult.h"
@@ -73,7 +74,8 @@ bool FrameGen::Init(ID3D11Device* device, ID3D11DeviceContext* context)
     auto cs = [&](const BYTE* code, size_t size, ComPtr<ID3D11ComputeShader>& out) {
         return SUCCEEDED(PV_LOG_IF_FAILED(device->CreateComputeShader(code, size, nullptr, &out)));
     };
-    if (!cs(g_CSRifeDown, sizeof(g_CSRifeDown), csRifeDown_) || !cs(g_CSRifeWarp, sizeof(g_CSRifeWarp), csRifeWarp_)) {
+    if (!cs(g_CSRifeDown, sizeof(g_CSRifeDown), csRifeDown_) || !cs(g_CSRifeOverlay, sizeof(g_CSRifeOverlay), csRifeOverlay_) ||
+        !cs(g_CSRifeWarp, sizeof(g_CSRifeWarp), csRifeWarp_)) {
         Release();
         return false;
     }
@@ -99,8 +101,11 @@ void FrameGen::Release()
     for (auto& s : slots_) s = Slot{};
     outSrv_.Reset();
     outUav_.Reset();
+    for (auto& v : overlaySrv_) v.Reset();
+    for (auto& v : overlayUav_) v.Reset();
     sampler_.Reset();
     csRifeDown_.Reset();
+    csRifeOverlay_.Reset();
     csRifeWarp_.Reset();
     rifeParams_.Reset();
     lowTex_.Reset();
@@ -130,6 +135,7 @@ void FrameGen::Reset()
     midShown_ = false;
     jobId_ = 0;
     deferred_ = {};
+    overlayClear_ = true;
     for (auto& s : slots_) {
         s.signature.Clear();
         s.low.clear();
@@ -153,6 +159,8 @@ bool FrameGen::EnsureSize(uint32_t width, uint32_t height)
     for (auto& s : slots_) s = Slot{};
     outSrv_.Reset();
     outUav_.Reset();
+    for (auto& v : overlaySrv_) v.Reset();
+    for (auto& v : overlayUav_) v.Reset();
     width_ = height_ = 0;
     Reset();
 
@@ -163,6 +171,10 @@ bool FrameGen::EnsureSize(uint32_t width, uint32_t height)
             return false;
     }
     if (!MakeTexture(device_, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, rw, tex, &outSrv_, &outUav_)) return false;
+    for (int i = 0; i < 2; ++i) {
+        if (!MakeTexture(device_, width, height, DXGI_FORMAT_R8_UNORM, rw, tex, &overlaySrv_[i], &overlayUav_[i])) return false;
+    }
+    overlayClear_ = true;
     width_ = width;
     height_ = height;
     failedW_ = failedH_ = 0;
@@ -330,12 +342,29 @@ bool FrameGen::FinishRife(const Slot& a, const Slot& b, double waitMs)
         return false;
     context_->UpdateSubresource(flowTex_.Get(), 0, nullptr, r.flow.data(), pw * 2, 0);
     context_->UpdateSubresource(maskTex_.Get(), 0, nullptr, r.mask.data(), pw * 2, 0);
-    context_->CSSetShader(csRifeWarp_.Get(), nullptr, 0);
+    if (overlayClear_) {
+        const float zero[4]{};
+        for (auto& v : overlayUav_) context_->ClearUnorderedAccessViewFloat(v.Get(), zero);
+        overlayClear_ = false;
+    }
+    // Still text/HUD sureness with this pair (previous values -> the other texture), then the picture.
+    const int next = 1 - overlayCur_;
     SetRifeParams();
-    ID3D11ShaderResourceView* srvs[4] = {a.colorSrv.Get(), b.colorSrv.Get(), flowSrv_.Get(), maskSrv_.Get()};
-    context_->CSSetShaderResources(0, 4, srvs);
+    ID3D11ShaderResourceView* srvs[5] = {a.colorSrv.Get(), b.colorSrv.Get(), flowSrv_.Get(), maskSrv_.Get(),
+        overlaySrv_[overlayCur_].Get()};
+    context_->CSSetShaderResources(0, 5, srvs);
+    ID3D11UnorderedAccessView* overlayOut = overlayUav_[next].Get();
+    context_->CSSetUnorderedAccessViews(2, 1, &overlayOut, nullptr);
+    context_->CSSetShader(csRifeOverlay_.Get(), nullptr, 0);
+    context_->Dispatch(DivUp(width_, 8), DivUp(height_, 8), 1);
+    Unbind();
+    overlayCur_ = next;
+
+    srvs[4] = overlaySrv_[overlayCur_].Get();
+    context_->CSSetShaderResources(0, 5, srvs);
     ID3D11UnorderedAccessView* out = outUav_.Get();
     context_->CSSetUnorderedAccessViews(0, 1, &out, nullptr);
+    context_->CSSetShader(csRifeWarp_.Get(), nullptr, 0);
     context_->Dispatch(DivUp(width_, 8), DivUp(height_, 8), 1);
     Unbind();
     context_->CSSetShader(nullptr, nullptr, 0);

@@ -8,6 +8,22 @@
 //             motion vectors (where it comes from in picture A and in picture B) and a mix weight,
 //             all computed at the small size and interpolated here. Same arithmetic as RIFE's own last
 //             layers (backward warp, bilinear, then A * m + B * (1 - m)), only at full resolution.
+//
+// Text and HUD that stay put while the scene moves behind them (score, ammo, subtitles, names):
+// RIFE sees the picture at half size, where thin letters weigh little against the moving scene
+// around them, so its motion vectors carry the letters along with the scene and they wobble at
+// 60 Hz. CSRifeOverlay keeps, for every pixel, how sure it is that the pixel is such an overlay
+// (one value per pixel, kept from one in-between to the next), then CSRifeWarp uses it:
+//   - it grows while the pixel stays the same in A and B and shows some detail (an edge, a
+//     letter), while the scene a few pixels around it changes or RIFE moves the pixel anyway
+//     (its vectors spill over from the moving scene nearby, even by a pixel or two, which is
+//     what bends the letters): still while things move = drawn on top of them;
+//   - it drops to zero as soon as the pixel really changes (a line of the scene sliding along
+//     itself looks still too, but never quite: it stops growing there, and then drops).
+// Sure pixels are taken from A and B in place instead of being moved, and a pixel of the moving
+// scene never takes its colour from an overlay pixel (the overlay hides that part of the scene in
+// that picture: the other picture is used). Growing takes 2-3 pictures in a row, so a thin
+// object that only passes once over a still background is never frozen.
 
 cbuffer RifeParams : register(b0)
 {
@@ -25,9 +41,25 @@ Texture2D<float4> ColorA : register(t0);
 Texture2D<float4> ColorB : register(t1);
 Texture2D<float> Flow : register(t2); // 4 planes stacked vertically: A.x, A.y, B.x, B.y
 Texture2D<float> Mask : register(t3); // weight of A, before the sigmoid
+Texture2D<float> Overlay : register(t4); // how sure each pixel is a still overlay (see CSRifeOverlay)
 
 RWTexture2D<unorm float4> Output : register(u0);
 RWTexture2D<float> Planes : register(u1); // 3 planes stacked vertically: R, G, B
+RWTexture2D<unorm float> OverlayOut : register(u2); // CSRifeOverlay: the same, updated with this pair
+
+static const float kStillLo = 0.012;    // colour change between A and B below which a pixel is still (3 levels)...
+static const float kStillHi = 0.035;    // ...and above which it no longer counts as still (9 levels)
+static const float kChanged = 0.08;     // change above which the pixel is no overlay at all (20 levels: more
+                                        // than capture noise, MJPEG included)
+static const float kDetailLo = 0.08;    // brightness range around the pixel that counts as detail...
+static const float kDetailHi = 0.20;    // ...fully (letters, outlines)
+static const float kAroundLo = 0.08;    // colour change a few pixels away that counts as "the scene moves"...
+static const float kAroundHi = 0.16;    // ...fully
+static const float kMovedLo = 0.5;      // RIFE moving this pixel by this many full-resolution pixels...
+static const float kMovedHi = 1.5;      // ...fully counts as well
+static const float kGrow = 0.25;        // sureness gained per pair of pictures with all three
+static const float kSureLo = 0.30;      // sureness from which the pixel starts being kept in place...
+static const float kSureHi = 0.60;      // ...and is fully kept (after 3 pairs: 1/10 s at 30 images/s)
 
 [numthreads(8, 8, 1)]
 void CSRifeDown(uint3 id : SV_DispatchThreadID)
@@ -77,6 +109,64 @@ float MaskAt(float2 p)
     return 1.0 / (1.0 + exp(-PlaneAt(Mask, 0, p))); // RIFE's sigmoid
 }
 
+float Luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+
+// First pass for each in-between: updates the sureness of every pixel (Overlay: previous pairs,
+// OverlayOut: with this pair too).
+[numthreads(8, 8, 1)]
+void CSRifeOverlay(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)OutSize.x || id.y >= (uint)OutSize.y) return;
+    const float2 low = (float2(id.xy) + 0.5) / FlowScale;
+    const float4 f = FlowAt(low) * FlowScale.xyxy;
+
+    // Same colour in A and B, some detail around (5x5, every other pixel), and the scene changing
+    // a few pixels away (8 places, 6 pixels around) or RIFE moving the pixel.
+    const int2 last = int2(OutSize) - 1;
+    const float3 change = abs(ColorA.Load(int3(id.xy, 0)).rgb - ColorB.Load(int3(id.xy, 0)).rgb);
+    const float diff = max(change.r, max(change.g, change.b));
+    if (diff >= kChanged) {
+        OverlayOut[id.xy] = 0.0; // changed: not an overlay (or no longer: new text, scene cut)
+        return;
+    }
+    float lo = 1.0, hi = 0.0;
+    [unroll] for (int j = -2; j <= 2; j += 2) {
+        [unroll] for (int i = -2; i <= 2; i += 2) {
+            const float l = Luma(ColorA.Load(int3(clamp(int2(id.xy) + int2(i, j), int2(0, 0), last), 0)).rgb);
+            lo = min(lo, l);
+            hi = max(hi, l);
+        }
+    }
+    static const int2 kRing[8] = {int2(6, 0), int2(-6, 0), int2(0, 6), int2(0, -6), int2(4, 4), int2(-4, 4), int2(4, -4),
+        int2(-4, -4)};
+    float around = 0.0;
+    [unroll] for (int k = 0; k < 8; ++k) {
+        const int3 q = int3(clamp(int2(id.xy) + kRing[k], int2(0, 0), last), 0);
+        const float3 c = abs(ColorA.Load(q).rgb - ColorB.Load(q).rgb);
+        around = max(around, max(c.r, max(c.g, c.b)));
+    }
+    const float still = 1.0 - smoothstep(kStillLo, kStillHi, diff);
+    const float detail = smoothstep(kDetailLo, kDetailHi, hi - lo);
+    const float moving = max(smoothstep(kAroundLo, kAroundHi, around),
+        smoothstep(kMovedLo, kMovedHi, max(length(f.xy), length(f.zw))));
+    OverlayOut[id.xy] = saturate(Overlay.Load(int3(id.xy, 0)) + kGrow * still * detail * moving);
+}
+
+// How much a pixel is kept in place (Overlay: this pair's sureness, from CSRifeOverlay).
+float KeptAt(int2 q) { return smoothstep(kSureLo, kSureHi, Overlay.Load(int3(q, 0))); }
+
+// Whether a sample taken at this full-resolution position may touch a pixel kept in place: the
+// most sure of the 4x4 pixels around it, so the 2x2 the sample reads plus a pixel of margin
+// (letters' soft edges).
+float OverlayNear(float2 p)
+{
+    float4 g = Overlay.Gather(Linear, (p + float2(-1.0, -1.0)) * InvOutSize);
+    g = max(g, Overlay.Gather(Linear, (p + float2(1.0, -1.0)) * InvOutSize));
+    g = max(g, Overlay.Gather(Linear, (p + float2(-1.0, 1.0)) * InvOutSize));
+    g = max(g, Overlay.Gather(Linear, (p + float2(1.0, 1.0)) * InvOutSize));
+    return smoothstep(kSureLo, kSureHi, max(max(g.x, g.y), max(g.z, g.w)));
+}
+
 [numthreads(8, 8, 1)]
 void CSRifeWarp(uint3 id : SV_DispatchThreadID)
 {
@@ -85,7 +175,17 @@ void CSRifeWarp(uint3 id : SV_DispatchThreadID)
     const float2 low = p / FlowScale;            // same place at the work size
     const float4 f = FlowAt(low) * FlowScale.xyxy;
     const float m = saturate(MaskAt(low));
-    const float3 a = ColorA.SampleLevel(Linear, (p + f.xy) * InvOutSize, 0).rgb;
-    const float3 b = ColorB.SampleLevel(Linear, (p + f.zw) * InvOutSize, 0).rgb;
-    Output[id.xy] = float4(a * m + b * (1.0 - m), 1.0);
+
+    // RIFE's picture, where a sample landing on an overlay gives way to the other picture (when
+    // both do, RIFE's own mix).
+    const float2 pa = p + f.xy, pb = p + f.zw;
+    const float3 a = ColorA.SampleLevel(Linear, pa * InvOutSize, 0).rgb;
+    const float3 b = ColorB.SampleLevel(Linear, pb * InvOutSize, 0).rgb;
+    const float wa = m * (1.0 - OverlayNear(pa)), wb = (1.0 - m) * (1.0 - OverlayNear(pb));
+    const float3 moved = wa + wb > 1e-3 ? (a * wa + b * wb) / (wa + wb) : a * m + b * (1.0 - m);
+
+    // The overlay itself stays where it is.
+    const float keep = KeptAt(int2(id.xy));
+    const float3 still = 0.5 * (ColorA.Load(int3(id.xy, 0)).rgb + ColorB.Load(int3(id.xy, 0)).rgb);
+    Output[id.xy] = float4(lerp(moved, still, keep), 1.0);
 }

@@ -43,7 +43,7 @@ passview_compile_shaders(
 passview_compile_shaders(
     SOURCE   "${CMAKE_CURRENT_SOURCE_DIR}/src/render/Rife.hlsl"
     OUTPUT_DIR "${PASSVIEW_SHADER_DIR}"
-    ENTRIES  CSRifeDown:cs_5_0 CSRifeWarp:cs_5_0
+    ENTRIES  CSRifeDown:cs_5_0 CSRifeOverlay:cs_5_0 CSRifeWarp:cs_5_0
     OUT_HEADERS PASSVIEW_RIFE_SHADER_HEADERS)
 passview_compile_shaders(
     SOURCE   "${CMAKE_CURRENT_SOURCE_DIR}/src/vcam/CameraPack.hlsl"

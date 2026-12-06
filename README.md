@@ -150,6 +150,9 @@ elle, Affichage l'indique et les images passent telles quelles. Si une image cal
 - **Le son suit l'image** : pendant que des images sont calculées, le son de la carte est retardé
   d'autant (33 ms), et revient sans retard en veille. Le passage se fait en jouant le son 2 %
   plus lentement ou plus vite pendant 1 à 2 secondes : pas de coupure ni de saut.
+- **Les textes et le HUD restent nets** : les éléments fixes dessinés par-dessus le jeu (score,
+  munitions, sous-titres, noms) sont repérés au bout de 2-3 images et ne bougent plus avec le décor
+  qui défile derrière.
 - Les changements de plan sont détectés : pas de mélange entre deux scènes.
 - Marche aussi avec les cartes qui envoient du MJPEG (images compressées).
 - Limites : autour des objets très rapides ou qui en cachent d'autres, de petits halos peuvent
@@ -274,6 +277,8 @@ not ready in time is replaced by the real one (never a wait).
 - **It only engages for 30 fps games** (or lower: 20-25 fps get smoothed too), within about a tenth
   of a second. 40, 45 or 60 fps games, still screens: nothing is computed or delayed. While idle the
   option costs about 0.1 ms. Scene cuts are detected. Works with MJPEG cards too.
+- **Text and HUD stay sharp**: fixed elements drawn over the game (score, ammo, subtitles, names)
+  are recognised after 2-3 pictures and no longer move with the scene scrolling behind them.
 - **Sound follows the picture**: while pictures are computed, the card's sound is delayed by the same
   33 ms, and undelayed again in standby. The change is eased in (the sound plays 2% slower or
   faster for 1-2 s): no gap, no skip.
@@ -359,7 +364,9 @@ picture: `fgtest <background.jpg> <cut.jpg> <output folder> [w=1920 h=1080 speed
   run through RIFE with ncnn + Vulkan on a separate thread, in one GPU submission (≈ 9 ms on an
   RX 9060 XT); the network stops before its last layer, and a D3D11 compute shader applies its
   motion vectors and mask to the full-resolution pictures. Two frames of delay leave RIFE a whole
-  capture frame to finish.
+  capture frame to finish. A per-pixel "still overlay" score (unchanged pixel with detail while the
+  scene around it changes or RIFE moves it, kept across pictures, reset on change) keeps text and
+  HUD in place and stops scene pixels from sampling them.
 - **Audio**: WASAPI shared mode, event-driven capture → render, queue capped at 40 ms.
 
 ## Licence

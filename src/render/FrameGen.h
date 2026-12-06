@@ -114,11 +114,16 @@ private:
 
     // RIFE
     RifeEngine* rife_ = nullptr;
-    Microsoft::WRL::ComPtr<ID3D11ComputeShader> csRifeDown_, csRifeWarp_;
+    Microsoft::WRL::ComPtr<ID3D11ComputeShader> csRifeDown_, csRifeOverlay_, csRifeWarp_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> rifeParams_;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> lowTex_, lowStaging_, flowTex_, maskTex_;
     Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> lowUav_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> flowSrv_, maskSrv_;
+    // Still text/HUD detection (Rife.hlsl): per-pixel sureness, read from one, written to the other.
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> overlaySrv_[2];
+    Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> overlayUav_[2];
+    int overlayCur_ = 0;          // the one holding the latest values
+    bool overlayClear_ = true;    // forget them before the next in-between (Reset, new size)
     uint32_t lowW_ = 0, lowH_ = 0;        // RIFE work size of the current picture size (0 = not ready)
     uint32_t lowForW_ = 0, lowForH_ = 0;  // picture size those resources were made for
     bool lowFailed_ = false;
