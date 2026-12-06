@@ -620,6 +620,27 @@ void UiLayer::DrawSettingsPanel(const UiFrameInput& in, UiActions& out)
         ImGui::PopTextWrapPos();
         ImGui::PopStyleColor();
         ImGui::PopFont();
+
+        ImGui::Dummy(ImVec2(0, S(4)));
+        SettingLabel("Précision du mouvement",
+            "Haute : RIFE regarde l'image en 1088 pixels de large au lieu de 960. Les petits objets et les "
+            "mouvements fins sont plus justes, sans latence en plus, mais la carte graphique travaille ≈ 30 % "
+            "de plus. Si elle ne suit pas, PassView repasse en Normale tout seul.");
+        int precision = s.frameGenHighPrecision ? 1 : 0;
+        if (Segmented("##precision", &precision, {"Normale", "Haute"}, full)) {
+            s.frameGenHighPrecision = precision == 1;
+            out.precisionChanged = out.settingsChanged = true;
+        }
+        if (in.precisionFallback) {
+            ImGui::PushFont(nullptr, size::Small);
+            ImGui::PushStyleColor(ImGuiCol_Text, color::TextDim);
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + full);
+            ImGui::TextWrapped("La carte graphique ne suivait pas en Haute : Normale est utilisée jusqu'à ce que tu "
+                               "choisisses de nouveau Haute.");
+            ImGui::PopTextWrapPos();
+            ImGui::PopStyleColor();
+            ImGui::PopFont();
+        }
     }
 
     ImGui::Dummy(ImVec2(0, S(4)));

@@ -30,6 +30,10 @@ struct Settings {
     // "Images générées": in-between pictures for 30 images/s games, computed by RIFE (+2 capture
     // frames of latency while a 30 images/s game is detected).
     bool frameGen = false;
+    // "Précision du mouvement": Haute = RIFE sees the picture 1088 pixels wide instead of 960 (finer
+    // motion, about 25 % more GPU work, same latency). Back to Normale for the session if the GPU
+    // does not keep up.
+    bool frameGenHighPrecision = false;
 
     // Advanced
     bool mjpegWithMediaFoundation = false;

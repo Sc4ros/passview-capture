@@ -77,6 +77,11 @@ AppOptions ParseCommandLine()
             if (v == L"off" || v == L"non") o.frameGen = 1;
             else if (v == L"on" || v == L"oui" || v == L"qualite" || v == L"quality" || v == L"rife") o.frameGen = 2;
             else o.error = "Valeur inconnue pour --frame-gen: " + Utf8(v) + " (on ou off)";
+        } else if (a == L"--precision") {
+            const std::wstring v = ToLower(next());
+            if (v == L"normale" || v == L"normal") o.precision = 1;
+            else if (v == L"haute" || v == L"high") o.precision = 2;
+            else o.error = "Valeur inconnue pour --precision: " + Utf8(v) + " (normale ou haute)";
         } else if (a == L"--run-seconds") {
             const std::wstring v = next();
             o.runSeconds = _wtof(v.c_str());
@@ -109,6 +114,7 @@ Usage: PassView.exe [options]
   --fullscreen             Démarre en plein écran
   --stats                  Affiche l'overlay de mesure (F3) dès le démarrage
   --frame-gen <on|off>     Images générées (RIFE, +33 ms) pour cette fois : activées ou non
+  --precision <normale|haute>  Précision du mouvement des images générées, pour cette fois
   --run-seconds <N>        Mesure pendant N secondes, exporte un CSV et quitte
   --test-source <motif>    Remplace la carte par une source de test (développement) :
                            2 = jeu à 30 i/s, 1 = 60 i/s, 2,3 = 24 i/s, fixe = image fixe,

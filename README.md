@@ -153,6 +153,10 @@ elle, Affichage l'indique et les images passent telles quelles. Si une image cal
 - **Les textes et le HUD restent nets** : les éléments fixes dessinés par-dessus le jeu (score,
   munitions, sous-titres, noms) sont repérés au bout de 2-3 images et ne bougent plus avec le décor
   qui défile derrière.
+- **Précision du mouvement** (Affichage) : *Normale* (960 × 540) ou *Haute* (1088 × 612). En Haute,
+  les petits objets et les mouvements fins sont plus justes, sans latence en plus, mais la carte
+  graphique travaille ≈ 30 % de plus (≈ 17 ms au lieu de 14 sur une RX 9060 XT). Si elle ne suit
+  pas, PassView repasse en Normale tout seul.
 - Les changements de plan sont détectés : pas de mélange entre deux scènes.
 - Marche aussi avec les cartes qui envoient du MJPEG (images compressées).
 - Limites : autour des objets très rapides ou qui en cachent d'autres, de petits halos peuvent
@@ -279,6 +283,9 @@ not ready in time is replaced by the real one (never a wait).
   option costs about 0.1 ms. Scene cuts are detected. Works with MJPEG cards too.
 - **Text and HUD stay sharp**: fixed elements drawn over the game (score, ammo, subtitles, names)
   are recognised after 2-3 pictures and no longer move with the scene scrolling behind them.
+- **Motion precision** (Display): *Normale* (960 × 540) or *Haute* (1088 × 612). Haute gets small
+  objects and fine motion more right, with no extra latency, but the GPU works ≈ 30% more (≈ 17 ms
+  instead of 14 on an RX 9060 XT). If it cannot keep up, PassView goes back to Normale by itself.
 - **Sound follows the picture**: while pictures are computed, the card's sound is delayed by the same
   33 ms, and undelayed again in standby. The change is eased in (the sound plays 2% slower or
   faster for 1-2 s): no gap, no skip.

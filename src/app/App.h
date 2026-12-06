@@ -44,6 +44,10 @@ private:
     void ApplyVolume();
     void SetFrameGen(bool on);
     void UpdateRife(); // loads RIFE when generated frames are on, hands it to FrameGen
+    // Précision du mouvement: RIFE's work width (Normale 960, Haute 1088), and the watch that falls
+    // back to Normale for the session when Haute makes RIFE late too often.
+    void ApplyPrecision();
+    void WatchPrecision();
     // Virtual camera registration runs in a helper process, on a worker thread.
     void StartCameraJob(bool install, bool machine, bool silent);
     void PollCameraJob();
@@ -72,6 +76,9 @@ private:
 
     RifeEngine rife_; // before frameGen_: FrameGen only points to it
     FrameGen frameGen_;
+    bool precisionFallback_ = false;        // Haute asked, Normale used: the GPU did not keep up
+    uint64_t precisionFrom_ = 0;            // RIFE pairs (made + late) when the current watch window began
+    uint64_t precisionLateFrom_ = 0;        // ...and the late ones among them
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> displaySrv_; // picture on screen (frame generation)
 
     CameraOutput camera_;
