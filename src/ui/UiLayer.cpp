@@ -296,7 +296,7 @@ void UiLayer::DrawControlBar(const UiFrameInput& in, UiActions& out, float alpha
     if (settings_->frameGen) {
         separator();
         const bool active = in.frameGenActive;
-        const bool ia = settings_->frameGenQuality && in.rifeState != 3; // 3 = RIFE unavailable
+        const bool ia = in.rifeState != 3; // 3 = RIFE unavailable
         const char* label = ia ? "30 → 60 · IA" : "30 → 60";
         ImGui::PushFont(fonts_.semibold, size::Small);
         const ImVec2 ts = ImGui::CalcTextSize(label);
@@ -307,16 +307,14 @@ void UiLayer::DrawControlBar(const UiFrameInput& in, UiActions& out, float alpha
         if (ImGui::InvisibleButton("##framegen", ImVec2(w, btn))) settingsOpen_ = !settingsOpen_;
         const bool hov = ImGui::IsItemHovered();
         std::string tip;
-        if (!active)
-            tip = "Images générées en veille : rien n'est ajouté (le jeu envoie plus de 30 images/s, ou image fixe).";
-        else if (in.frameGenRife)
+        if (active)
             tip = "Images générées actives : RIFE calcule une image sur deux (+33 ms).";
-        else if (settings_->frameGenQuality && in.rifeState == 1)
-            tip = "Images générées actives : méthode Rapide le temps que RIFE se charge.";
-        else if (settings_->frameGenQuality && in.rifeState == 3)
-            tip = "Images générées actives : RIFE indisponible, méthode Rapide (+17 ms).";
+        else if (in.rifeState == 3)
+            tip = "Images générées impossibles : RIFE ne peut pas tourner sur cette carte graphique. Rien n'est ajouté.";
+        else if (in.rifeState != 2)
+            tip = "Chargement de RIFE : les images passent directement en attendant.";
         else
-            tip = "Images générées actives : une image sur deux est calculée (+17 ms).";
+            tip = "Images générées en veille : rien n'est ajouté (le jeu envoie plus de 30 images/s, ou image fixe).";
         tip += " Touche G pour les désactiver.";
         Tooltip(tip.c_str());
         const ImVec2 c0(p.x, p.y + (btn - chipH) * 0.5f), c1(p.x + w, c0.y + chipH);
@@ -590,8 +588,9 @@ void UiLayer::DrawSettingsPanel(const UiFrameInput& in, UiActions& out)
     ImGui::Dummy(ImVec2(0, S(4)));
     ImGui::BeginGroup();
     SettingLabel("Images générées (30 → 60 i/s)",
-        "Pour les jeux à 30 images/s : PassView calcule l'image manquante entre deux images du jeu. "
-        "Plus fluide, mais ajoute de la latence (touche G). Le son est retardé d'autant : il reste synchronisé.");
+        "Pour les jeux à 30 images/s : RIFE, un réseau de neurones, calcule l'image manquante entre deux images "
+        "du jeu. Plus fluide, mais ajoute 33 ms de latence (touche G). Le son est retardé d'autant : il reste "
+        "synchronisé. Demande une carte graphique compatible Vulkan.");
     ImGui::EndGroup();
     {
         const float sw = ImGui::GetFrameHeight() * 0.82f * 1.75f;
@@ -600,31 +599,13 @@ void UiLayer::DrawSettingsPanel(const UiFrameInput& in, UiActions& out)
     }
     if (s.frameGen) {
         ImGui::Dummy(ImVec2(0, S(2)));
-        int method = s.frameGenQuality ? 1 : 0;
-        if (Segmented("##fgmethod", &method, {"Rapide (+17 ms)", "Qualité IA (+33 ms)"}, full)) {
-            s.frameGenQuality = method == 1;
-            out.frameGenMethodChanged = out.settingsChanged = true;
-        }
-        ImGui::PushFont(nullptr, size::Small);
-        ImGui::PushStyleColor(ImGuiCol_Text, color::TextDim);
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + full);
-        ImGui::TextWrapped("%s", s.frameGenQuality
-                                     ? "RIFE, un réseau de neurones : bien moins de débris quand des objets passent "
-                                       "devant le décor. Demande une carte graphique récente."
-                                     : "Calcul classique, très léger. Quelques débris possibles autour des objets rapides.");
-        ImGui::PopTextWrapPos();
-        ImGui::PopStyleColor();
-        ImGui::PopFont();
-        ImGui::Dummy(ImVec2(0, S(2)));
-
         std::string state;
-        if (s.frameGenQuality && in.rifeState == 3)
-            state = "RIFE indisponible (" + in.rifeInfo + ") : méthode Rapide utilisée.";
-        else if (s.frameGenQuality && in.rifeState == 1)
-            state = "Chargement de RIFE… (méthode Rapide en attendant)";
+        if (in.rifeState == 3)
+            state = "RIFE indisponible (" + in.rifeInfo + ") : les images passent sans images générées.";
+        else if (in.rifeState != 2)
+            state = "Chargement de RIFE… (les images passent directement en attendant)";
         else if (in.frameGenActive)
-            state = in.frameGenRife ? "Actif : une image sur deux est calculée par RIFE sur " + in.rifeInfo + "."
-                                    : "Actif : le jeu envoie 30 images/s, une image sur deux est calculée.";
+            state = "Actif : une image sur deux est calculée par RIFE sur " + in.rifeInfo + ".";
         else
             state = "En veille : rien n'est ajouté (jeu à plus de 30 images/s ou image fixe).";
         const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -859,7 +840,7 @@ void UiLayer::DrawCameraSection(const UiFrameInput& in, UiActions& out, float fu
         ImGui::BeginGroup();
         SettingLabel("Images générées dans la caméra",
             s.frameGen ? "OBS reçoit aussi les images calculées : 60 images/s fluides pour un jeu à 30 images/s. "
-                         "Le flux de la caméra prend le même retard que l'écran (17 ms, ou 33 ms en Qualité IA)."
+                         "Le flux de la caméra prend le même retard que l'écran (33 ms)."
                        : "Active d'abord « Images générées » dans Affichage.");
         ImGui::EndGroup();
         if (RightSwitch("##camFrameGen", &s.virtualCamFrameGen, full)) out.settingsChanged = true;

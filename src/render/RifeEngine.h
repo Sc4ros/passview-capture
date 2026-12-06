@@ -11,7 +11,7 @@
 namespace pv {
 
 // RIFE (Real-Time Intermediate Flow Estimation, hzwer, MIT) on the GPU through ncnn + Vulkan, on its
-// own thread. Used by the "Qualité IA" mode of the generated frames.
+// own thread. Computes the generated frames ("Images générées").
 //
 // FrameGen hands it two small pictures (about 960x540) of two consecutive game pictures A and B. It
 // returns, for the picture halfway between them, where each pixel comes from in A and in B (two
@@ -55,7 +55,7 @@ public:
     // Queues a job. A queued job that has not started yet is replaced (it is no longer needed).
     void Submit(Job job);
     // Takes the result for this job id, waiting at most maxWaitMs for it. False when it is not there in
-    // time (the caller then uses the fast method for this picture).
+    // time (the caller then shows the real picture instead of this in-between).
     bool Take(uint64_t id, Result& out, double maxWaitMs);
 
     // The size RIFE works at for a given picture: at most 960 pixels wide, same aspect ratio.

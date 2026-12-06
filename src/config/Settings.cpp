@@ -86,10 +86,7 @@ Settings LoadSettings()
         Read(d, "vsync", s.vsync);
         Read(d, "stretch", s.stretch);
         Read(d, "showStats", s.showStats);
-        Read(d, "frameGeneration", s.frameGen);
-        std::string method;
-        Read(d, "frameGenerationMethod", method);
-        s.frameGenQuality = method == "quality";
+        Read(d, "frameGeneration", s.frameGen); // "frameGenerationMethod" (Rapide/Qualité IA) is gone: ignored
         std::string range;
         Read(d, "colorRange", range);
         s.colorRange = range == "limited" ? ColorRangeOverride::Limited
@@ -147,7 +144,6 @@ bool SaveSettings(const Settings& s)
         {"stretch", s.stretch},
         {"showStats", s.showStats},
         {"frameGeneration", s.frameGen},
-        {"frameGenerationMethod", s.frameGenQuality ? "quality" : "fast"},
         {"colorRange", RangeName(s.colorRange)},
     };
     j["audio"] = {

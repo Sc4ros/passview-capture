@@ -22,8 +22,6 @@ struct OverlayInputs {
     std::string gpuName;
     int frameGen = 0; // 0 = off, 1 = on but the game already sends 60 images/s, 2 = generating
     uint64_t generatedFrames = 0;
-    bool frameGenQuality = false; // Qualité IA chosen
-    bool frameGenRife = false;    // RIFE computes the pictures right now
     int rifeState = 0;            // RifeEngine::State
     float rifeMs = 0;
     uint64_t rifeFrames = 0, rifeLate = 0;

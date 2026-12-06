@@ -138,7 +138,7 @@ void RifeEngine::Fail(const std::string& reason)
         std::lock_guard lock(mutex_);
         description_ = reason;
     }
-    log::Warn("RIFE indisponible: {} (le mode Rapide est utilisé)", reason);
+    log::Warn("RIFE indisponible: {} (pas d'images générées)", reason);
     state_ = State::Failed;
     cv_.notify_all();
 }

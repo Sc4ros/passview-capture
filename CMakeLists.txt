@@ -41,12 +41,6 @@ passview_compile_shaders(
     ENTRIES  VSFullscreen:vs_5_0 PSYuy2:ps_5_0 PSNv12:ps_5_0 PSPlanar:ps_5_0 PSBlit:ps_5_0
     OUT_HEADERS PASSVIEW_SHADER_HEADERS)
 passview_compile_shaders(
-    SOURCE   "${CMAKE_CURRENT_SOURCE_DIR}/src/render/FrameGen.hlsl"
-    OUTPUT_DIR "${PASSVIEW_SHADER_DIR}"
-    ENTRIES  CSLumaFromColor:cs_5_0 CSLumaDown:cs_5_0 CSSearchCoarse:cs_5_0 CSSearchRefine:cs_5_0
-             CSSmooth:cs_5_0 CSDense:cs_5_0 CSInterpolate:cs_5_0
-    OUT_HEADERS PASSVIEW_FRAMEGEN_SHADER_HEADERS)
-passview_compile_shaders(
     SOURCE   "${CMAKE_CURRENT_SOURCE_DIR}/src/render/Rife.hlsl"
     OUTPUT_DIR "${PASSVIEW_SHADER_DIR}"
     ENTRIES  CSRifeDown:cs_5_0 CSRifeWarp:cs_5_0
@@ -121,7 +115,6 @@ add_executable(PassView WIN32
     src/pipeline/VideoPipeline.h
     src/render/FrameGen.cpp
     src/render/FrameGen.h
-    src/render/FrameGen.hlsl
     src/render/FrameSignature.cpp
     src/render/FrameSignature.h
     src/render/Rife.hlsl
@@ -159,11 +152,10 @@ add_executable(PassView WIN32
     src/app/PassView.rc
     src/app/PassView.manifest
     ${PASSVIEW_SHADER_HEADERS}
-    ${PASSVIEW_FRAMEGEN_SHADER_HEADERS}
     ${PASSVIEW_RIFE_SHADER_HEADERS}
     ${PASSVIEW_CAMERA_SHADER_HEADERS})
 
-set_source_files_properties(src/render/Shaders.hlsl src/render/FrameGen.hlsl src/render/Rife.hlsl src/vcam/CameraPack.hlsl
+set_source_files_properties(src/render/Shaders.hlsl src/render/Rife.hlsl src/vcam/CameraPack.hlsl
     PROPERTIES HEADER_FILE_ONLY TRUE)
 
 target_include_directories(PassView PRIVATE src "${PASSVIEW_SHADER_DIR}")
@@ -217,7 +209,7 @@ if(PASSVIEW_BUILD_TOOLS)
     # Offline check of frame generation (synthetic 30 fps game, PSNR against the true picture).
     add_executable(fgtest tools/fgtest/fgtest.cpp src/render/FrameGen.cpp src/render/FrameSignature.cpp
         src/render/RifeModel.rc src/util/HResult.cpp src/util/Log.cpp src/util/Threading.cpp
-        ${PASSVIEW_FRAMEGEN_SHADER_HEADERS} ${PASSVIEW_RIFE_SHADER_HEADERS})
+        ${PASSVIEW_RIFE_SHADER_HEADERS})
     target_include_directories(fgtest PRIVATE src "${PASSVIEW_SHADER_DIR}")
     target_compile_definitions(fgtest PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
     target_compile_options(fgtest PRIVATE /W4 /permissive- /utf-8 /MP)

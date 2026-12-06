@@ -1,4 +1,4 @@
-// "Qualité IA" generated frames: the D3D11 side of RIFE.
+// Generated frames: the D3D11 side of RIFE.
 //
 // CSRifeDown: shrinks a captured picture to RIFE's work size (about 960x540), averaging 4x4 samples
 //             per pixel, straight into the network's input format: red, green and blue planes in

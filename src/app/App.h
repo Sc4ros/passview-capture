@@ -43,7 +43,7 @@ private:
     void UpdateAudio(const PipelineStatus& status);
     void ApplyVolume();
     void SetFrameGen(bool on);
-    void UpdateRife(); // loads RIFE when Qualité IA is chosen, hands it to FrameGen
+    void UpdateRife(); // loads RIFE when generated frames are on, hands it to FrameGen
     // Virtual camera registration runs in a helper process, on a worker thread.
     void StartCameraJob(bool install, bool machine, bool silent);
     void PollCameraJob();

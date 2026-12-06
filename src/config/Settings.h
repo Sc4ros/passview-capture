@@ -27,10 +27,9 @@ struct Settings {
     bool stretch = false; // false = keep aspect ratio
     ColorRangeOverride colorRange = ColorRangeOverride::Auto;
     bool showStats = false;
-    // "Images générées": in-between pictures for 30 images/s games (+1 capture frame of latency).
+    // "Images générées": in-between pictures for 30 images/s games, computed by RIFE (+2 capture
+    // frames of latency while a 30 images/s game is detected).
     bool frameGen = false;
-    // How they are computed: false = Rapide (block matching, +17 ms), true = Qualité IA (RIFE, +33 ms).
-    bool frameGenQuality = false;
 
     // Advanced
     bool mjpegWithMediaFoundation = false;

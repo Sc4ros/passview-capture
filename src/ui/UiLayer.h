@@ -31,8 +31,7 @@ struct UiFrameInput {
     const CameraStatus* camera = nullptr;
     const CameraInstallInfo* cameraInstall = nullptr;
     bool cameraBusy = false; // an install/uninstall is running
-    bool frameGenActive = false; // a 30 images/s game is being doubled
-    bool frameGenRife = false;   // ...by RIFE right now (Qualité IA)
+    bool frameGenActive = false; // a 30 images/s game is being doubled by RIFE
     int rifeState = 0;           // RifeEngine::State: 0 off, 1 loading, 2 ready, 3 failed
     std::string rifeInfo;        // GPU name, or why RIFE is unavailable
     const AudioStatus* audio = nullptr;
@@ -48,7 +47,6 @@ struct UiActions {
     bool refreshDevices = false;
     bool settingsChanged = false;    // persist settings.json
     bool frameGenToggled = false;
-    bool frameGenMethodChanged = false;
     bool openLogsFolder = false;
     bool openUpdatePage = false; // release page of the newer version, in the browser
     bool exportCsv = false;

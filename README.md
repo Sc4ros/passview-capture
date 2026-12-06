@@ -44,8 +44,8 @@ Fonctionne avec n'importe quelle console (Xbox, PlayStation, Switch…) et n'imp
   console éteinte/rallumée.
 - Interface sobre qui **disparaît** quand tu joues (la souris immobile cache tout).
 - **Images générées (option)** : un jeu à 30 images/s s'affiche à 60 images/s ; PassView calcule
-  l'image intermédiaire sur la carte graphique, en méthode Rapide ou Qualité IA (réseau de neurones
-  RIFE). Désactivé par défaut (voir plus bas).
+  l'image intermédiaire sur la carte graphique avec le réseau de neurones RIFE. Désactivé par défaut
+  (voir plus bas).
 
 <p align="center">
 <img src="docs/images/control-bar.png" width="49%" alt="Barre de contrôle">
@@ -64,7 +64,7 @@ Fonctionne avec n'importe quelle console (Xbox, PlayStation, Switch…) et n'imp
    est installée pour ton compte Windows (aucune fenêtre d'administration).
 
 Configuration requise : Windows 10 ou 11 64 bits, une carte graphique compatible Direct3D 11
-(et Vulkan pour les images générées en Qualité IA).
+(et Vulkan pour les images générées).
 
 ### Raccourcis
 
@@ -133,38 +133,33 @@ Pour les jeux bloqués à 30 images/s sur un écran 60 Hz. La console envoie tou
 HDMI, mais chaque image du jeu y est répétée deux fois. Avec l'option activée, PassView repère ces
 copies et les remplace par une image calculée à mi-chemin entre deux images du jeu.
 
-Deux méthodes, au choix dans Affichage :
+L'image du milieu est calculée par le réseau de neurones [RIFE](https://github.com/hzwer/ECCV2022-RIFE)
+(v4.6), fait pour l'interpolation d'images. Il estime le mouvement sur une image réduite
+(960 × 540), puis PassView construit l'image du milieu en pleine résolution. Il faut une carte
+graphique compatible Vulkan (les cartes AMD, NVIDIA et Intel de ces dernières années le sont) : sans
+elle, Affichage l'indique et les images passent telles quelles. Si une image calculée n'est pas prête
+à temps, l'image réelle est montrée à la place (jamais d'attente).
 
-- **Rapide** : estimation du mouvement par blocs sur la carte graphique, ≈ 2 ms de calcul par image
-  en 1080p. **≈ 17 ms de latence en plus** (une image).
-- **Qualité IA** : le réseau de neurones [RIFE](https://github.com/hzwer/ECCV2022-RIFE) (v4.6),
-  fait pour l'interpolation d'images. Il estime le mouvement sur une image réduite (960 × 540), puis
-  PassView construit l'image du milieu en pleine résolution. Plus propre quand des objets se croisent
-  ou passent les uns devant les autres (pas de débris en forme de blocs), un peu plus flou sur les
-  textures fines qui défilent vite. **≈ 33 ms de latence en plus** (deux images : le réseau a besoin
-  de ≈ 10 ms par image sur une carte graphique récente). Il faut une carte compatible Vulkan (les
-  cartes AMD, NVIDIA et Intel de ces dernières années le sont). Si une image n'est pas prête à temps,
-  la méthode Rapide la remplace ; sans Vulkan, Affichage l'indique et la méthode Rapide est utilisée.
-
-- **Coût : de la latence en plus**, parce qu'il faut avoir reçu l'image suivante pour calculer celle
-  du milieu. C'est pour ça que l'option est désactivée par défaut.
+- **Coût : ≈ 33 ms de latence en plus** (deux images à 60 Hz), parce qu'il faut avoir reçu l'image
+  suivante pour calculer celle du milieu, et que le réseau a besoin de ≈ 10 ms par image sur une
+  carte graphique récente. C'est pour ça que l'option est désactivée par défaut.
 - **Elle ne s'enclenche que pour un jeu à 30 images/s** (ou moins : 20-25 images/s sont aussi
   adoucis), en un dixième de seconde environ. Jeu à 40, 45 ou 60 images/s, menus fluides, écran
   fixe : rien n'est calculé ni retardé (le voyant passe en « veille »). En veille, l'option coûte
   environ 0,1 ms.
 - **Le son suit l'image** : pendant que des images sont calculées, le son de la carte est retardé
-  d'autant (17 ou 33 ms), et revient sans retard en veille. Le passage se fait en jouant le son 2 %
+  d'autant (33 ms), et revient sans retard en veille. Le passage se fait en jouant le son 2 %
   plus lentement ou plus vite pendant 1 à 2 secondes : pas de coupure ni de saut.
 - Les changements de plan sont détectés : pas de mélange entre deux scènes.
 - Marche aussi avec les cartes qui envoient du MJPEG (images compressées).
 - Limites : autour des objets très rapides ou qui en cachent d'autres, de petits halos peuvent
-  apparaître (surtout en Rapide).
+  apparaître, et les textures fines qui défilent vite sont un peu plus floues.
 - **Caméra virtuelle (OBS)** : par défaut elle reçoit les vraies images, sans calcul ni retard. Pour
   streamer ou enregistrer en 60 images/s fluides, active aussi **Réglages › Caméra › « Images
-  générées dans la caméra »** : OBS reçoit alors exactement ce que tu vois (17 ms de retard sur le
-  flux, 33 ms en Qualité IA, sans importance pour un stream).
-- L'overlay F3 indique si la génération est active, avec quelle méthode et combien d'images ont été
-  calculées (et, en Qualité IA, le temps de calcul de RIFE).
+  générées dans la caméra »** : OBS reçoit alors exactement ce que tu vois (33 ms de retard sur le
+  flux, sans importance pour un stream).
+- L'overlay F3 indique si la génération est active, combien d'images ont été calculées et le temps
+  de calcul de RIFE.
 
 ### Dépannage
 
@@ -196,14 +191,14 @@ dossier et `%APPDATA%\PassView`. PassView n'écrit rien d'autre sur ton PC.
 
 ```
 PassView.exe [--device <nom>] [--mode 1920x1080@60[:nv12|yuy2|mjpeg]] [--fullscreen] [--vsync] [--stats]
-             [--list-modes] [--run-seconds N] [--mjpeg-decoder turbo|mf] [--frame-gen off|rapide|qualite]
+             [--list-modes] [--run-seconds N] [--mjpeg-decoder turbo|mf] [--frame-gen on|off]
              [--camera-install user|machine [nom]] [--camera-uninstall user|machine]
              [--test-source <motif>] [--test-mjpeg | --test-mjpeg-noisy]
 ```
 
 `--run-seconds 10` mesure la latence pendant 10 s, écrit un résumé dans le journal et exporte un CSV.
 
-`--frame-gen qualite` (ou `rapide`, `off`) choisit les images générées pour ce lancement seulement,
+`--frame-gen on` (ou `off`) active les images générées pour ce lancement seulement,
 sans toucher aux réglages enregistrés.
 
 `--test-source` remplace la carte par une fausse source qui imite un jeu (pour tester sans console) :
@@ -235,8 +230,7 @@ Works with any console and any UVC (driverless) capture card.
 - **Recovers by itself**: card unplugged/replugged, sleep/resume, resolution change, console restart.
 - A clean UI that **gets out of the way** while you play.
 - **Generated frames (option)**: a game running at 30 fps is shown at 60 fps; PassView computes the
-  in-between picture on the GPU, with the Rapide (fast) or Qualité IA (RIFE neural network) method.
-  Off by default (see below).
+  in-between picture on the GPU with the RIFE neural network. Off by default (see below).
 
 ### Install
 
@@ -247,7 +241,7 @@ Works with any console and any UVC (driverless) capture card.
 4. Plug in your card. Click **C'est parti**: the virtual camera is registered for your Windows account
    (no UAC prompt).
 
-Requirements: Windows 10/11 x64, a Direct3D 11 GPU (and Vulkan for Qualité IA generated frames).
+Requirements: Windows 10/11 x64, a Direct3D 11 GPU (and Vulkan for generated frames).
 The interface is in French.
 
 ### Shortcuts
@@ -268,33 +262,29 @@ For games locked at 30 fps on a 60 Hz screen. Over HDMI the console still sends 
 each game picture twice. With the option on (Settings › Display, or G), PassView spots the copies and
 replaces them with a picture computed halfway between two game pictures.
 
-Two methods, chosen in Settings › Display:
+The middle picture is computed by the [RIFE](https://github.com/hzwer/ECCV2022-RIFE) v4.6 neural
+network, made for frame interpolation. It estimates motion on a reduced picture (960 × 540), then
+PassView builds the middle picture at full resolution. Needs a Vulkan GPU (any recent AMD, NVIDIA or
+Intel GPU): without one, Display says so and frames go through unchanged. A middle picture that is
+not ready in time is replaced by the real one (never a wait).
 
-- **Rapide** (fast): GPU block-matching motion estimation, ≈ 2 ms of GPU work per frame at 1080p.
-  **≈ 17 ms of extra latency** (one frame).
-- **Qualité IA** (AI quality): the [RIFE](https://github.com/hzwer/ECCV2022-RIFE) v4.6 neural network,
-  made for frame interpolation. It estimates motion on a reduced picture (960 × 540), then PassView
-  builds the middle picture at full resolution. Cleaner where objects cross or pass in front of each
-  other (no block-shaped debris), a little blurrier on fine textures scrolling fast. **≈ 33 ms of extra
-  latency** (two frames: the network needs ≈ 10 ms per frame on a recent GPU). Needs a Vulkan GPU (any
-  recent AMD, NVIDIA or Intel GPU). A frame that is not ready in time is made with the fast method
-  instead; without Vulkan, Display says so and the fast method is used.
-
-- **Cost: extra latency**, because the next picture is needed to compute the middle one. That is why
-  it is off by default.
+- **Cost: ≈ 33 ms of extra latency** (two frames at 60 Hz), because the next picture is needed to
+  compute the middle one and the network needs ≈ 10 ms per frame on a recent GPU. That is why it is
+  off by default.
 - **It only engages for 30 fps games** (or lower: 20-25 fps get smoothed too), within about a tenth
   of a second. 40, 45 or 60 fps games, still screens: nothing is computed or delayed. While idle the
   option costs about 0.1 ms. Scene cuts are detected. Works with MJPEG cards too.
 - **Sound follows the picture**: while pictures are computed, the card's sound is delayed by the same
-  17 or 33 ms, and undelayed again in standby. The change is eased in (the sound plays 2% slower or
+  33 ms, and undelayed again in standby. The change is eased in (the sound plays 2% slower or
   faster for 1-2 s): no gap, no skip.
 - **Update check** (Settings › Advanced, on by default): at startup PassView asks GitHub whether a
   newer release exists, and sends nothing else. If so, a dot shows on the settings button and a
   button opens the download page.
-- Limits: small halos may show around very fast or overlapping objects (mostly with Rapide).
+- Limits: small halos may show around very fast or overlapping objects, and fine textures scrolling
+  fast are a little blurrier.
 - **Virtual camera (OBS)**: by default it receives the real frames, unchanged and undelayed. To stream
   or record at a smooth 60 fps, also turn on **Settings › Camera › "Generated frames in the camera"**:
-  OBS then gets exactly what you see (17 ms of delay on the feed, 33 ms with Qualité IA).
+  OBS then gets exactly what you see (33 ms of delay on the feed).
 
 ### OBS guide
 
@@ -346,10 +336,9 @@ longer). The RIFE model (`third_party/rife`, about 10 MB) is embedded in `PassVi
 `tools/camtest` is a small DirectShow client used to check the virtual camera:
 `camtest --list`, `camtest "PassView Camera" 5 out.bmp`.
 `tools/fgtest` checks frame generation offline on a synthetic 30 fps scene (moving background,
-moving object, static HUD, scene cut) and prints the quality (PSNR) against the true middle picture:
-`fgtest <background.jpg> <cut.jpg> <output folder> [w=1920 h=1080 speed=1 savek=N rife=1]`
-(`rife=1`: Qualité IA method); `fgtest pair <folder> [rife]` interpolates `previous.ppm` and
-`next.ppm` from a folder.
+moving object, static HUD and text, scene cut) and prints the quality (PSNR) against the true middle
+picture: `fgtest <background.jpg> <cut.jpg> <output folder> [w=1920 h=1080 speed=1 savek=N]`;
+`fgtest pair <folder>` interpolates `previous.ppm` and `next.ppm` from a folder.
 `PassView --test-source 2` replaces the card with a synthetic one sending a 30 fps game at 60 Hz
 (`1` = 60 fps, `2,3` = 24 fps, `fixe` = still, segments separated by `/`; `--test-mjpeg`,
 `--test-mjpeg-noisy`), to test the whole app, virtual camera included, without a console.
@@ -366,10 +355,7 @@ moving object, static HUD, scene cut) and prints the quality (PSNR) against the 
   BGR24; a separate thread reads it back and writes it to shared memory, so the game window never waits.
   No GPU work at all when no application reads the camera.
 - **Generated frames** (optional): repeated frames are found with a sparse luma signature computed
-  during upload; compute shaders build luma pyramids, run hierarchical symmetric block matching
-  (coarse full search, then predictor refinement down to half a pixel), pick a vector per pixel and
-  blend the two motion-compensated pictures, with cross-fade and scene-cut fallbacks. Qualité IA:
-  the picture is shrunk to 960 × 540 straight into RIFE's input format (fp16 planes), read back and
+  during upload. The picture is shrunk to 960 × 540 straight into RIFE's input format (fp16 planes), read back and
   run through RIFE with ncnn + Vulkan on a separate thread, in one GPU submission (≈ 9 ms on an
   RX 9060 XT); the network stops before its last layer, and a D3D11 compute shader applies its
   motion vectors and mask to the full-resolution pictures. Two frames of delay leave RIFE a whole

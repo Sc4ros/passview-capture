@@ -107,9 +107,9 @@ void StatsOverlay::Draw(const OverlayInputs& in)
     ImGui::TextColored(kDim, "mesures  (F3)");
     ImGui::Separator();
 
-    // Generated frames hold each real picture back on purpose: one frame (Rapide) or two (Qualité IA).
+    // Generated frames hold each real picture back on purpose: two capture frames.
     const double period = captureFps_ > 1.0 ? 1000.0 / captureFps_ : 1000.0 / 60.0;
-    const double planned = in.frameGen == 2 ? (in.frameGenRife ? 2.0 : 1.0) * period : 0.0;
+    const double planned = in.frameGen == 2 ? 2.0 * period : 0.0;
 
     const StatSummary added = st.ArrivalToPresent(kWindow);
     ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.5f);
@@ -119,8 +119,7 @@ void StatsOverlay::Draw(const OverlayInputs& in)
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
     if (planned > 0.0)
-        ImGui::TextColored(kDim, "ajoutés par PassView, dont %.0f ms voulus\npar les images générées (%s)", planned,
-            in.frameGenRife ? "Qualité IA" : "Rapide");
+        ImGui::TextColored(kDim, "ajoutés par PassView, dont %.0f ms voulus\npar les images générées (RIFE)", planned);
     else
         ImGui::TextColored(kDim, "ajoutés par PassView (arrivée → affichage)");
 
@@ -142,18 +141,16 @@ void StatsOverlay::Draw(const OverlayInputs& in)
         StatRow("Intervalle", st.PresentInterval(kWindow), false);
         Row("Images perdues", "%llu  (illisibles : %llu)", static_cast<unsigned long long>(in.droppedFrames),
             static_cast<unsigned long long>(in.corruptFrames));
-        if (in.frameGen == 2 && in.frameGenRife)
-            Row("Images générées", "Qualité IA (RIFE) : %llu (+2 images de latence)", static_cast<unsigned long long>(in.generatedFrames));
-        else if (in.frameGen == 2)
-            Row("Images générées", "Rapide : %llu (+1 image de latence)", static_cast<unsigned long long>(in.generatedFrames));
+        if (in.frameGen == 2)
+            Row("Images générées", "RIFE : %llu (+2 images de latence)", static_cast<unsigned long long>(in.generatedFrames));
         else
             Row("Images générées", "%s", in.frameGen == 1 ? "en veille (jeu à plus de 30 i/s ou image fixe)" : "désactivées");
-        if (in.frameGen && in.frameGenQuality) {
+        if (in.frameGen) {
             if (in.rifeState == 2)
                 Row("RIFE", "%.1f ms par image · %llu calculées · %llu en retard", in.rifeMs,
                     static_cast<unsigned long long>(in.rifeFrames), static_cast<unsigned long long>(in.rifeLate));
             else
-                Row("RIFE", "%s", in.rifeState == 1 ? "chargement…" : "indisponible (méthode Rapide utilisée)");
+                Row("RIFE", "%s", in.rifeState == 3 ? "indisponible : pas d'images générées" : "chargement…");
         }
         Row("VSync", "%s", in.vsync ? "ON (touche V)" : (in.tearingSupported ? "OFF, tearing autorisé" : "OFF (tearing non supporté)"));
         Row("Fenêtre", "%s", in.fullscreen ? "plein écran sans bordure" : "fenêtrée");

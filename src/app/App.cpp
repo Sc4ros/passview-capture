@@ -54,10 +54,7 @@ int App::Run(const AppOptions& options)
     persistSettings_ = options.runSeconds <= 0 && options.pipeline.testPattern.empty() && options.frameGen == 0;
     if (options.vsync) settings_.vsync = true;
     if (options.showStats || options.runSeconds > 0) settings_.showStats = true;
-    if (options.frameGen) {
-        settings_.frameGen = options.frameGen >= 2;
-        if (options.frameGen >= 2) settings_.frameGenQuality = options.frameGen == 3;
-    }
+    if (options.frameGen) settings_.frameGen = options.frameGen >= 2;
     if (options.runSeconds > 0) settings_.firstRunDone = true;
     ui_.Init(&settings_);
 
@@ -287,9 +284,7 @@ bool App::OnKey(WPARAM key)
     case 'G':
         if (ctrl) return false;
         SetFrameGen(!settings_.frameGen);
-        ui_.ShowToast(!settings_.frameGen        ? "Images générées désactivées"
-                      : settings_.frameGenQuality ? "Images générées activées, Qualité IA (+33 ms si le jeu est à 30 i/s)"
-                                                  : "Images générées activées (+17 ms si le jeu est à 30 i/s)",
+        ui_.ShowToast(settings_.frameGen ? "Images générées activées (+33 ms si le jeu est à 30 i/s)" : "Images générées désactivées",
             ICON_FILM);
         MarkSettingsDirty();
         return true;
@@ -432,12 +427,6 @@ void App::ApplyUiActions(const ui::UiActions& a)
     if (a.resetStats) stats_.Reset();
     if (a.volumeChanged) ApplyVolume();
     if (a.frameGenToggled) SetFrameGen(settings_.frameGen);
-    if (a.frameGenMethodChanged) {
-        UpdateRife();
-        displaySrv_.Reset();
-        stats_.Reset(); // the latency changes: start the measurement again
-        log::Info("Images générées: méthode {}", settings_.frameGenQuality ? "Qualité IA (RIFE)" : "Rapide");
-    }
     if (a.audioChanged) audio_.Configure(MakeAudioConfig(pipeline_.Status()));
     if (a.cameraToggled) {
         camera_.SetEnabled(settings_.virtualCamEnabled);
@@ -485,9 +474,9 @@ void App::SetFrameGen(bool on)
 
 void App::UpdateRife()
 {
-    // Loaded the first time Qualité IA is needed, then kept (loading takes a second or two).
-    if (settings_.frameGen && settings_.frameGenQuality) rife_.Start(renderer_.AdapterName());
-    frameGen_.SetRife(&rife_, settings_.frameGenQuality);
+    // Loaded the first time the option is on, then kept (loading takes a second or two).
+    if (settings_.frameGen) rife_.Start(renderer_.AdapterName());
+    frameGen_.SetRife(&rife_);
 }
 
 void App::ApplyVolume()
@@ -603,12 +592,12 @@ void App::Tick(bool force)
             ft.gpuMs = gpu;
         }
     }
-    // The sound waits for the picture while generated frames hold it back: one capture frame
-    // (Rapide), two with RIFE. Nothing otherwise.
+    // The sound waits for the picture while generated frames hold it back (two capture frames).
+    // Nothing otherwise.
     {
         const double fps = status.mode.Fps();
         const double frameMs = fps > 1.0 ? 1000.0 / fps : 1000.0 / 60.0;
-        audio_.SetDelay(settings_.frameGen && frameGen_.Active() ? (frameGen_.UsingRife() ? 2.0 : 1.0) * frameMs : 0.0);
+        audio_.SetDelay(settings_.frameGen && frameGen_.Active() ? 2.0 * frameMs : 0.0);
     }
     if (!streaming && renderer_.HasFrame() && time::ToMs(now - lastFrameQpc_) > 500.0) {
         renderer_.DropFrame();
@@ -650,16 +639,13 @@ void App::Tick(bool force)
     in.overlay.gpuName = renderer_.AdapterName();
     in.overlay.frameGen = !settings_.frameGen ? 0 : (frameGen_.Active() ? 2 : 1);
     in.overlay.generatedFrames = frameGen_.Generated();
-    in.overlay.frameGenQuality = settings_.frameGenQuality;
-    in.overlay.frameGenRife = frameGen_.UsingRife();
     in.overlay.rifeState = static_cast<int>(rife_.GetState());
     in.overlay.rifeMs = rife_.AverageMs();
     in.overlay.rifeFrames = frameGen_.RifeFrames();
     in.overlay.rifeLate = frameGen_.RifeLate();
     in.frameGenActive = settings_.frameGen && frameGen_.Active();
-    in.frameGenRife = settings_.frameGen && frameGen_.UsingRife();
     in.rifeState = in.overlay.rifeState;
-    if (settings_.frameGen && settings_.frameGenQuality) in.rifeInfo = rife_.Description();
+    if (settings_.frameGen) in.rifeInfo = rife_.Description();
     const CameraStatus camStatus = camera_.Status();
     const AudioStatus audioStatus = audio_.Status();
     in.camera = &camStatus;
@@ -758,7 +744,7 @@ void App::LogSummary()
     log::Info("Carte -> arrivée   : {}  (horodatage de la carte, transfert USB inclus)", fmt(stats_.DeviceToArrival(n)));
     log::Info("Intervalle         : {}", fmt(stats_.PresentInterval(n)));
     if (settings_.frameGen)
-        log::Info("Images générées    : {} | dont RIFE: {} | RIFE en retard (méthode Rapide): {} | RIFE: {:.1f} ms par image",
+        log::Info("Images générées    : {} | dont RIFE: {} | RIFE en retard (image réelle montrée): {} | RIFE: {:.1f} ms par image",
             frameGen_.Generated(), frameGen_.RifeFrames(), frameGen_.RifeLate(), rife_.AverageMs());
 }
 

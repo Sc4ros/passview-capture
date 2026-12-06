@@ -6,7 +6,7 @@
 // true halfway picture (PSNR), against what you would see without generation (the previous
 // picture repeated) and against a plain cross-fade.
 //
-//   fgtest <background.jpg> <cut.jpg> <out-dir>
+//   fgtest <background.jpg> <cut.jpg> <out-dir> [w=1920 h=1080 speed=1 savek=N rifeWait=ms]
 //   fgtest pair <dir>      (interpolate dir\previous.ppm and dir\next.ppm into dir\generated.ppm)
 
 #include <windows.h>
@@ -70,6 +70,21 @@ void Bilinear(const Image& img, float x, float y, float out[3])
     for (int k = 0; k < 3; ++k) out[k] = (a[k] * (1 - fx) + b[k] * fx) * (1 - fy) + (c[k] * (1 - fx) + d[k] * fx) * fy;
 }
 
+// Seven-segment "letters", 3 px strokes, in 28x40 cells (a different letter in every cell).
+constexpr int kTextX0 = 1380, kTextX1 = 1856, kTextY0 = 60, kTextY1 = 140;
+bool Glyph(int x, int y)
+{
+    if (x < kTextX0 || x >= kTextX1 || y < kTextY0 || y >= kTextY1) return false;
+    const int cx = (x - kTextX0) % 28, cy = (y - kTextY0) % 40;
+    const uint32_t cell = uint32_t((x - kTextX0) / 28 + 17 * ((y - kTextY0) / 40));
+    const uint32_t segs = ((cell * 2654435761u) >> 9) | 0x41u;
+    const bool left = cx >= 2 && cx < 5, right = cx >= 19 && cx < 22, wide = cx >= 2 && cx < 22;
+    const bool top = cy >= 2 && cy < 18, bottom = cy >= 16 && cy < 32;
+    return ((segs & 1) && wide && cy >= 2 && cy < 5) || ((segs & 2) && right && top) || ((segs & 4) && right && bottom) ||
+           ((segs & 8) && wide && cy >= 29 && cy < 32) || ((segs & 16) && left && bottom) || ((segs & 32) && left && top) ||
+           ((segs & 64) && wide && cy >= 16 && cy < 19);
+}
+
 // The scene at game time t (in 30 fps frames). Returns RGBA8.
 std::vector<uint8_t> Render(const Image& bg, const Image& cut, float t, float cutAt)
 {
@@ -97,6 +112,12 @@ std::vector<uint8_t> Render(const Image& bg, const Image& cut, float t, float cu
                 const bool stroke = ((x / 3) % 5 < 3) && ((y - 50) % 30 < 14) && (x % 47 < 38);
                 c[0] = c[1] = c[2] = stroke ? 0.97f : 0.06f;
             }
+            // Static text drawn straight over the moving scene (no panel), with a dark outline, as
+            // game HUDs do: the case where an in-between picture can make the letters wobble.
+            if (x >= kTextX0 - 1 && x < kTextX1 + 1 && y >= kTextY0 - 1 && y < kTextY1 + 1) {
+                if (Glyph(x, y)) c[0] = c[1] = c[2] = 0.96f;
+                else if (Glyph(x - 1, y) || Glyph(x + 1, y) || Glyph(x, y - 1) || Glyph(x, y + 1)) c[0] = c[1] = c[2] = 0.04f;
+            }
             if (x > 660 && x < 1260 && y > 990 && y < 1016) {
                 c[0] = x < 1080 ? 0.85f : 0.15f;
                 c[1] = x < 1080 ? 0.2f : 0.15f;
@@ -111,7 +132,6 @@ std::vector<uint8_t> Render(const Image& bg, const Image& cut, float t, float cu
 }
 
 int g_saveK = -1; // savek=N: save the picture generated between game frames N-1 and N
-bool g_rife = false; // rife=1: Qualite IA mode (RIFE), waiting for it on every picture
 float g_rifeWait = 2000.0f; // rifeWait=ms: how long to wait for RIFE (small = test the fallback)
 double g_sigMs = 0;
 int g_sigCount = 0;
@@ -240,9 +260,9 @@ bool StartRife(pv::RifeEngine& rife)
     return true;
 }
 
-// fgtest pair <dir> [rife]: interpolates dir\previous.ppm and dir\next.ppm into dir\generated.ppm
-// (or dir\rife_app.ppm with RIFE), to compare with other methods on the same pictures.
-int PairMain(const wchar_t* dirW, bool useRife)
+// fgtest pair <dir>: interpolates dir\previous.ppm and dir\next.ppm into dir\generated.ppm with
+// RIFE, to compare with other methods on the same pictures.
+int PairMain(const wchar_t* dirW)
 {
     char dir[MAX_PATH];
     WideCharToMultiByte(CP_UTF8, 0, dirW, -1, dir, MAX_PATH, nullptr, nullptr);
@@ -265,16 +285,12 @@ int PairMain(const wchar_t* dirW, bool useRife)
     gpu.Upload(a);
     gpu.ctx->UpdateSubresource(second.Get(), 0, nullptr, b.data(), W * 4, 0);
     pv::RifeEngine rife;
-    if (useRife) {
-        if (!StartRife(rife)) return 1;
-        fg.SetRife(&rife, true);
-    }
-    ID3D11ShaderResourceView* out = useRife ? fg.InterpolateRifeForTest(gpu.frame.Get(), second.Get(), W, H)
-                                            : fg.InterpolateForTest(gpu.frame.Get(), second.Get(), W, H);
+    if (!StartRife(rife)) return 1;
+    fg.SetRife(&rife);
+    ID3D11ShaderResourceView* out = fg.InterpolateRifeForTest(gpu.frame.Get(), second.Get(), W, H);
     if (!out) return 1;
-    const char* name = useRife ? "rife_app.ppm" : "generated.ppm";
-    SavePpm(base + name, gpu.Read(out));
-    std::printf("%s ecrit (%dx%d)\n", name, W, H);
+    SavePpm(base + "generated.ppm", gpu.Read(out));
+    std::printf("generated.ppm ecrit (%dx%d)\n", W, H);
     return 0;
 }
 
@@ -282,7 +298,7 @@ int PairMain(const wchar_t* dirW, bool useRife)
 
 int wmain(int argc, wchar_t** argv)
 {
-    if ((argc == 3 || argc == 4) && !wcscmp(argv[1], L"pair")) return PairMain(argv[2], argc == 4 && !wcscmp(argv[3], L"rife"));
+    if (argc == 3 && !wcscmp(argv[1], L"pair")) return PairMain(argv[2]);
     if (argc < 4) {
         std::printf("usage: fgtest <background.jpg> <cut.jpg> <out-dir> [w=1920 h=1080 speed=1 ...]\n");
         return 2;
@@ -315,28 +331,17 @@ int wmain(int argc, wchar_t** argv)
         if (eq == std::wstring::npos) continue;
         const std::wstring name = arg.substr(0, eq);
         const float v = static_cast<float>(_wtof(arg.c_str() + eq + 1));
-        auto& t = fg.TuningParams();
-        if (name == L"lambda") t.lambda = v;
-        else if (name == L"badCost") t.badCost = v;
-        else if (name == L"cutRatio") t.cutRatio = v;
-        else if (name == L"fadeLo") t.fadeLo = v;
-        else if (name == L"fadeHi") t.fadeHi = v;
-        else if (name == L"radius") t.radius = v;
-        else if (name == L"radiusMid") t.radiusMid = v;
-        else if (name == L"speed") g_speed = v;
+        if (name == L"speed") g_speed = v;
         else if (name == L"savek") g_saveK = static_cast<int>(v);
-        else if (name == L"rife") g_rife = v != 0;
         else if (name == L"rifeWait") g_rifeWait = v;
         else continue;
         std::printf("reglage %ls = %g\n", name.c_str(), v);
     }
 
     pv::RifeEngine rife;
-    if (g_rife) {
-        if (!StartRife(rife)) return 1;
-        fg.SetRife(&rife, true);
-        fg.TuningParams().rifeWaitMs = g_rifeWait; // default: no real time here, always wait for RIFE
-    }
+    if (!StartRife(rife)) return 1;
+    fg.SetRife(&rife);
+    fg.TuningParams().rifeWaitMs = g_rifeWait; // default: no real time here, always wait for RIFE
 
     // GPU timing of one interpolation.
     ComPtr<ID3D11Query> qd, q0, q1;
@@ -353,6 +358,10 @@ int wmain(int argc, wchar_t** argv)
     std::string pattern;
     double sumGen = 0, sumRepeat = 0, sumFade = 0, sumHud = 0, worst = 99;
     int nGen = 0;
+    // Text over the scene, measured once the generation has seen it a few pictures in a row.
+    constexpr int kSettled = 9;
+    double sumText = 0, worstText = 99;
+    int nText = 0;
     double gpuMsTotal = 0;
     int gpuSamples = 0;
     bool saved = false;
@@ -382,9 +391,7 @@ int wmain(int argc, wchar_t** argv)
                     gpuMsTotal += double(b - a) * 1000.0 / double(dj.Frequency);
                     ++gpuSamples;
                 }
-                uint32_t totalBlocks = 0;
-                const uint32_t bad = fg.UnmatchedBlocksForTest(&totalBlocks);
-                pattern += "G(" + std::to_string(bad * 100 / std::max(1u, totalBlocks)) + "%) ";
+                pattern += "G ";
                 const bool crossesCut = float(k - 1) < cutAt && float(k) >= cutAt;
                 if (crossesCut) {
                     std::printf("[coupure: PSNR vs image %d = %.1f dB] ", k, Psnr(shown, pic));
@@ -394,6 +401,12 @@ int wmain(int argc, wchar_t** argv)
                 const auto prev = Render(bg, cut, float(k - 1), cutAt);
                 const double g = Psnr(shown, truth), r = Psnr(prev, truth), f = Psnr(Blend(prev, pic), truth);
                 const double hud = Psnr(shown, truth, 60, 50, 520, 170);
+                const double text = Psnr(shown, truth, kTextX0 - 4, kTextY0 - 4, kTextX1 + 4, kTextY1 + 4);
+                if (k >= kSettled) {
+                    sumText += text;
+                    worstText = std::min(worstText, text);
+                    ++nText;
+                }
                 sumGen += g;
                 sumRepeat += r;
                 sumFade += f;
@@ -420,11 +433,11 @@ int wmain(int argc, wchar_t** argv)
         std::printf("  Images generees : %d, PSNR moyen %.2f dB (pire %.2f)\n", nGen, sumGen / nGen, worst);
         std::printf("  Sans generation (image repetee) : %.2f dB | fondu simple : %.2f dB\n", sumRepeat / nGen, sumFade / nGen);
         std::printf("  HUD fixe : %.2f dB\n", sumHud / nGen);
+        if (nText) std::printf("  Texte fixe sur le decor : %.2f dB (pire %.2f)\n", sumText / nText, worstText);
     }
-    if (gpuSamples) std::printf("  Temps GPU par image generee (copie + pyramide + calcul) : %.2f ms\n", gpuMsTotal / gpuSamples);
-    if (g_rife)
-        std::printf("  RIFE : %llu images, %llu en retard (methode rapide)\n", static_cast<unsigned long long>(fg.RifeFrames()),
-            static_cast<unsigned long long>(fg.RifeLate()));
+    if (gpuSamples) std::printf("  Temps GPU par image generee (dessin a partir de RIFE) : %.2f ms\n", gpuMsTotal / gpuSamples);
+    std::printf("  RIFE : %llu images, %llu en retard (image reelle montree)\n", static_cast<unsigned long long>(fg.RifeFrames()),
+        static_cast<unsigned long long>(fg.RifeLate()));
 
     if (saved) std::printf("  Pire image generee (enregistree) : entre les images %d et %d\n", worstK - 1, worstK);
     if (g_sigCount) std::printf("  Empreinte CPU (avant affichage) : %.3f ms par image\n", g_sigMs / g_sigCount);
