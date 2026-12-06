@@ -6,6 +6,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <sstream>
 
 #include "allocator.h"
@@ -20,9 +22,6 @@
 
 namespace pv {
 namespace {
-
-constexpr uint32_t kMaxWidth = 960; // RIFE works on at most 960x540 for a 1080p picture
-constexpr int kPadding = 32;        // RIFE 4.6 needs sizes that are multiples of 32
 
 bool ResourceBytes(int id, const unsigned char*& data, size_t& size)
 {
@@ -76,9 +75,15 @@ bool FindBlobs(const std::string& param, std::string& flow, std::string& mask)
 
 } // namespace
 
-void RifeEngine::WorkSize(uint32_t width, uint32_t height, uint32_t& w, uint32_t& h)
+void RifeEngine::UseModelFiles(const std::string& dir, uint32_t padding)
 {
-    w = std::min(width, kMaxWidth);
+    modelDir_ = dir;
+    padding_ = std::max(32u, padding);
+}
+
+void RifeEngine::WorkSize(uint32_t width, uint32_t height, uint32_t& w, uint32_t& h) const
+{
+    w = std::min(width, maxWidth_.load());
     h = std::max(1u, static_cast<uint32_t>(std::lround(double(height) * w / std::max(1u, width))));
 }
 
@@ -182,7 +187,24 @@ void RifeEngine::Run(std::string preferredGpu)
         const unsigned char* paramData = nullptr;
         const unsigned char* modelData = nullptr;
         size_t paramSize = 0, modelSize = 0;
-        if (!ResourceBytes(IDR_RIFE_PARAM, paramData, paramSize) || !ResourceBytes(IDR_RIFE_MODEL, modelData, modelSize)) {
+        std::string paramFile, modelFile; // tools: UseModelFiles()
+        if (!modelDir_.empty()) {
+            auto readAll = [](const std::string& path, std::string& out) {
+                std::ifstream f(path, std::ios::binary);
+                out.assign(std::istreambuf_iterator<char>(f), {});
+                return !out.empty();
+            };
+            if (readAll(modelDir_ + "/flownet.param", paramFile) && readAll(modelDir_ + "/flownet.bin", modelFile)) {
+                paramData = reinterpret_cast<const unsigned char*>(paramFile.data());
+                paramSize = paramFile.size();
+                modelData = reinterpret_cast<const unsigned char*>(modelFile.data());
+                modelSize = modelFile.size();
+            }
+        } else {
+            ResourceBytes(IDR_RIFE_PARAM, paramData, paramSize);
+            ResourceBytes(IDR_RIFE_MODEL, modelData, modelSize);
+        }
+        if (!paramData || !paramSize || !modelData || !modelSize) {
             ncnn::destroy_gpu_instance();
             Fail("modèle RIFE absent de l'exécutable");
             return;

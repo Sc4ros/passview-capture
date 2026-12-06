@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -58,10 +59,20 @@ public:
     // time (the caller then shows the real picture instead of this in-between).
     bool Take(uint64_t id, Result& out, double maxWaitMs);
 
-    // The size RIFE works at for a given picture: at most 960 pixels wide, same aspect ratio.
-    static void WorkSize(uint32_t width, uint32_t height, uint32_t& w, uint32_t& h);
-    // Plane size for a work size: rounded up to a multiple of 32.
-    static uint32_t Padded(uint32_t size) { return (size + 31) / 32 * 32; }
+    // Tools only, before Start(): loads <dir>\flownet.param and flownet.bin instead of the network
+    // embedded in PassView.exe, with the plane padding that model needs (32, 64 or 128).
+    void UseModelFiles(const std::string& dir, uint32_t padding);
+
+    // Largest width RIFE works at: the picture is shrunk to it (same aspect ratio). FrameGen picks
+    // the new size up on its next picture.
+    void SetMaxWorkWidth(uint32_t width) { maxWidth_ = std::max(64u, width); }
+    void WorkSize(uint32_t width, uint32_t height, uint32_t& w, uint32_t& h) const;
+    // Plane size for a work size: rounded up to the model's padding (a multiple of 32).
+    uint32_t Padded(uint32_t size) const
+    {
+        const uint32_t p = padding_.load();
+        return (size + p - 1) / p * p;
+    }
 
 private:
     void Run(std::string preferredGpu);
@@ -71,6 +82,9 @@ private:
     std::atomic<State> state_{State::Off};
     std::atomic<bool> stop_{false};
     std::atomic<float> averageMs_{0.0f};
+    std::atomic<uint32_t> maxWidth_{960};
+    std::atomic<uint32_t> padding_{32};
+    std::string modelDir_; // tools only: model files instead of the embedded network
 
     mutable std::mutex mutex_;
     std::condition_variable cv_;

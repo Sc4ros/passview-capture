@@ -126,6 +126,7 @@ private:
     bool overlayClear_ = true;    // forget them before the next in-between (Reset, new size)
     uint32_t lowW_ = 0, lowH_ = 0;        // RIFE work size of the current picture size (0 = not ready)
     uint32_t lowForW_ = 0, lowForH_ = 0;  // picture size those resources were made for
+    uint32_t lowWantW_ = 0, lowWantH_ = 0; // work size asked for then (RifeEngine::WorkSize)
     bool lowFailed_ = false;
     bool generating_ = false;             // RIFE ready for this picture size (see Active())
     bool pairRife_ = false;               // the pending pair is computed by RIFE

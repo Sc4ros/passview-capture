@@ -133,16 +133,16 @@ Pour les jeux bloqués à 30 images/s sur un écran 60 Hz. La console envoie tou
 HDMI, mais chaque image du jeu y est répétée deux fois. Avec l'option activée, PassView repère ces
 copies et les remplace par une image calculée à mi-chemin entre deux images du jeu.
 
-L'image du milieu est calculée par le réseau de neurones [RIFE](https://github.com/hzwer/ECCV2022-RIFE)
-(v4.6), fait pour l'interpolation d'images. Il estime le mouvement sur une image réduite
+L'image du milieu est calculée par le réseau de neurones [RIFE](https://github.com/hzwer/Practical-RIFE)
+(v4.22 lite), fait pour l'interpolation d'images. Il estime le mouvement sur une image réduite
 (960 × 540), puis PassView construit l'image du milieu en pleine résolution. Il faut une carte
 graphique compatible Vulkan (les cartes AMD, NVIDIA et Intel de ces dernières années le sont) : sans
 elle, Affichage l'indique et les images passent telles quelles. Si une image calculée n'est pas prête
 à temps, l'image réelle est montrée à la place (jamais d'attente).
 
 - **Coût : ≈ 33 ms de latence en plus** (deux images à 60 Hz), parce qu'il faut avoir reçu l'image
-  suivante pour calculer celle du milieu, et que le réseau a besoin de ≈ 10 ms par image sur une
-  carte graphique récente. C'est pour ça que l'option est désactivée par défaut.
+  suivante pour calculer celle du milieu, et que le réseau a besoin de ≈ 10 à 15 ms par image sur une
+  carte graphique récente (≈ 14 ms sur une Radeon RX 9060 XT). C'est pour ça que l'option est désactivée par défaut.
 - **Elle ne s'enclenche que pour un jeu à 30 images/s** (ou moins : 20-25 images/s sont aussi
   adoucis), en un dixième de seconde environ. Jeu à 40, 45 ou 60 images/s, menus fluides, écran
   fixe : rien n'est calculé ni retardé (le voyant passe en « veille »). En veille, l'option coûte
@@ -265,14 +265,14 @@ For games locked at 30 fps on a 60 Hz screen. Over HDMI the console still sends 
 each game picture twice. With the option on (Settings › Display, or G), PassView spots the copies and
 replaces them with a picture computed halfway between two game pictures.
 
-The middle picture is computed by the [RIFE](https://github.com/hzwer/ECCV2022-RIFE) v4.6 neural
+The middle picture is computed by the [RIFE](https://github.com/hzwer/Practical-RIFE) v4.22 lite neural
 network, made for frame interpolation. It estimates motion on a reduced picture (960 × 540), then
 PassView builds the middle picture at full resolution. Needs a Vulkan GPU (any recent AMD, NVIDIA or
 Intel GPU): without one, Display says so and frames go through unchanged. A middle picture that is
 not ready in time is replaced by the real one (never a wait).
 
 - **Cost: ≈ 33 ms of extra latency** (two frames at 60 Hz), because the next picture is needed to
-  compute the middle one and the network needs ≈ 10 ms per frame on a recent GPU. That is why it is
+  compute the middle one and the network needs ≈ 10-15 ms per frame on a recent GPU (≈ 14 ms on a Radeon RX 9060 XT). That is why it is
   off by default.
 - **It only engages for 30 fps games** (or lower: 20-25 fps get smoothed too), within about a tenth
   of a second. 40, 45 or 60 fps games, still screens: nothing is computed or delayed. While idle the

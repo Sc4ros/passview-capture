@@ -115,7 +115,7 @@ void FrameGen::Release()
     lowUav_.Reset();
     flowSrv_.Reset();
     maskSrv_.Reset();
-    lowW_ = lowH_ = lowForW_ = lowForH_ = 0;
+    lowW_ = lowH_ = lowForW_ = lowForH_ = lowWantW_ = lowWantH_ = 0;
     lowFailed_ = false;
     context_.Reset();
     device_ = nullptr;
@@ -236,8 +236,16 @@ void FrameGen::QueueRife(int a, int b)
 
 bool FrameGen::EnsureRifeSize()
 {
-    if (lowW_ && lowForW_ == width_ && lowForH_ == height_) return true;
-    if (lowFailed_ && lowForW_ == width_ && lowForH_ == height_) return false;
+    // The work size follows the picture size and RIFE's largest work width (Précision setting).
+    uint32_t w = 0, h = 0;
+    rife_->WorkSize(width_, height_, w, h);
+    const bool same = lowForW_ == width_ && lowForH_ == height_ && lowWantW_ == w && lowWantH_ == h;
+    if (same && lowW_) return true;
+    if (same && lowFailed_) return false;
+    // Pictures already shrunk to the old size can no longer be paired: those in-betweens are skipped.
+    for (auto& s : slots_) s.low.clear();
+    lowWantW_ = w;
+    lowWantH_ = h;
     lowTex_.Reset();
     lowStaging_.Reset();
     flowTex_.Reset();
@@ -249,10 +257,8 @@ bool FrameGen::EnsureRifeSize()
     lowForW_ = width_;
     lowForH_ = height_;
     lowFailed_ = true;
-    uint32_t w = 0, h = 0;
-    RifeEngine::WorkSize(width_, height_, w, h);
     // RIFE's own format both ways: fp16 planes stacked vertically (3 for the picture, 4 for the flow).
-    const uint32_t pw = RifeEngine::Padded(w), ph = RifeEngine::Padded(h);
+    const uint32_t pw = rife_->Padded(w), ph = rife_->Padded(h);
     if (!MakeTexture(device_, pw, ph * 3, DXGI_FORMAT_R16_FLOAT, D3D11_BIND_UNORDERED_ACCESS, lowTex_, nullptr, &lowUav_) ||
         !MakeTexture(device_, pw, ph * 4, DXGI_FORMAT_R16_FLOAT, D3D11_BIND_SHADER_RESOURCE, flowTex_, &flowSrv_, nullptr) ||
         !MakeTexture(device_, pw, ph, DXGI_FORMAT_R16_FLOAT, D3D11_BIND_SHADER_RESOURCE, maskTex_, &maskSrv_, nullptr))
@@ -283,8 +289,8 @@ void FrameGen::SetRifeParams()
     p.invLowSize[1] = 1.0f / p.lowSize[1];
     p.flowScale[0] = p.outSize[0] / p.lowSize[0];
     p.flowScale[1] = p.outSize[1] / p.lowSize[1];
-    p.padSize[0] = static_cast<float>(RifeEngine::Padded(lowW_));
-    p.padSize[1] = static_cast<float>(RifeEngine::Padded(lowH_));
+    p.padSize[0] = static_cast<float>(rife_->Padded(lowW_));
+    p.padSize[1] = static_cast<float>(rife_->Padded(lowH_));
     D3D11_MAPPED_SUBRESOURCE m{};
     if (SUCCEEDED(context_->Map(rifeParams_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
         std::memcpy(m.pData, &p, sizeof p);
@@ -305,7 +311,7 @@ bool FrameGen::Shrink(Slot& s)
     context_->CSSetShaderResources(0, 1, &src);
     ID3D11UnorderedAccessView* uav = lowUav_.Get();
     context_->CSSetUnorderedAccessViews(1, 1, &uav, nullptr);
-    const uint32_t pw = RifeEngine::Padded(lowW_), ph = RifeEngine::Padded(lowH_);
+    const uint32_t pw = rife_->Padded(lowW_), ph = rife_->Padded(lowH_);
     context_->Dispatch(DivUp(pw, 8), DivUp(ph, 8), 1);
     Unbind();
     context_->CSSetShader(nullptr, nullptr, 0);
@@ -336,7 +342,7 @@ void FrameGen::StartRife(int a, int b)
 bool FrameGen::FinishRife(const Slot& a, const Slot& b, double waitMs)
 {
     RifeEngine::Result r;
-    const uint32_t pw = RifeEngine::Padded(lowW_), ph = RifeEngine::Padded(lowH_);
+    const uint32_t pw = rife_->Padded(lowW_), ph = rife_->Padded(lowH_);
     if (!rife_ || !jobId_ || !rife_->Take(jobId_, r, waitMs) || r.width != lowW_ || r.height != lowH_ ||
         r.flow.size() != size_t(pw) * ph * 4 || r.mask.size() != size_t(pw) * ph)
         return false;

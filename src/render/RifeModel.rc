@@ -1,6 +1,6 @@
-// RIFE 4.6 network (hzwer, MIT; ncnn conversion from rife-ncnn-vulkan by nihui, MIT), embedded so the
+// RIFE 4.22 lite network (hzwer, MIT; ncnn conversion from VapourSynth-RIFE-ncnn-Vulkan, MIT), embedded so the
 // generated frames never depend on files next to the executable.
 #include "../app/resource.h"
 
-IDR_RIFE_PARAM RCDATA "../../third_party/rife/models/rife-v4.6/flownet.param"
-IDR_RIFE_MODEL RCDATA "../../third_party/rife/models/rife-v4.6/flownet.bin"
+IDR_RIFE_PARAM RCDATA "../../third_party/rife/models/rife-v4.22-lite/flownet.param"
+IDR_RIFE_MODEL RCDATA "../../third_party/rife/models/rife-v4.22-lite/flownet.bin"

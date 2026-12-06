@@ -7,7 +7,9 @@
 // picture repeated) and against a plain cross-fade.
 //
 //   fgtest <background.jpg> <cut.jpg> <out-dir> [w=1920 h=1080 speed=1 savek=N rifeWait=ms]
-//   fgtest pair <dir>      (interpolate dir\previous.ppm and dir\next.ppm into dir\generated.ppm)
+//   fgtest pair <dir>      (interpolate dir\previous.ppm and dir\next.ppm into dir\generated.ppm,
+//                           PSNR against dir\truth.ppm when there is one)
+//   both: model=<dir> pad=<32|64|128> (another RIFE network) work=<width> (RIFE's largest work width)
 
 #include <windows.h>
 #include <d3d11.h>
@@ -247,9 +249,16 @@ bool LoadPpm(const std::string& path, std::vector<uint8_t>& rgba, int& w, int& h
     return true;
 }
 
+// model=<dir> pad=<32|64|128> work=<largest work width>: which network and work size RIFE uses.
+std::string g_modelDir;
+uint32_t g_pad = 32, g_work = 960;
+std::string g_outName = "generated.ppm"; // pair mode: out=<file name>
+
 // Loads RIFE and waits for it (fgtest only: PassView never waits).
 bool StartRife(pv::RifeEngine& rife)
 {
+    if (!g_modelDir.empty()) rife.UseModelFiles(g_modelDir, g_pad);
+    rife.SetMaxWorkWidth(g_work);
     rife.Start("");
     while (rife.GetState() == pv::RifeEngine::State::Loading) Sleep(20);
     if (!rife.Ready()) {
@@ -287,10 +296,26 @@ int PairMain(const wchar_t* dirW)
     pv::RifeEngine rife;
     if (!StartRife(rife)) return 1;
     fg.SetRife(&rife);
-    ID3D11ShaderResourceView* out = fg.InterpolateRifeForTest(gpu.frame.Get(), second.Get(), W, H);
-    if (!out) return 1;
-    SavePpm(base + "generated.ppm", gpu.Read(out));
-    std::printf("generated.ppm ecrit (%dx%d)\n", W, H);
+    ID3D11ShaderResourceView* out = nullptr;
+    double ms = 0;
+    for (int i = 0; i < 8; ++i) { // the first runs at a new size are slower: time the last 4
+        LARGE_INTEGER f, t0, t1;
+        QueryPerformanceFrequency(&f);
+        QueryPerformanceCounter(&t0);
+        out = fg.InterpolateRifeForTest(gpu.frame.Get(), second.Get(), W, H);
+        if (!out) return 1;
+        gpu.Read(out);
+        QueryPerformanceCounter(&t1);
+        if (i >= 4) ms += double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(f.QuadPart) / 4.0;
+    }
+    const auto shown = gpu.Read(out);
+    SavePpm(base + g_outName, shown);
+    std::vector<uint8_t> truth;
+    int wt = 0, ht = 0;
+    if (LoadPpm(base + "truth.ppm", truth, wt, ht) && wt == W && ht == H)
+        std::printf("%s : PSNR %.2f dB, %.1f ms (reduction + RIFE + dessin)\n", g_outName.c_str(), Psnr(shown, truth), ms);
+    else
+        std::printf("%s ecrit (%dx%d), %.1f ms (reduction + RIFE + dessin)\n", g_outName.c_str(), W, H, ms);
     return 0;
 }
 
@@ -298,7 +323,16 @@ int PairMain(const wchar_t* dirW)
 
 int wmain(int argc, wchar_t** argv)
 {
-    if (argc == 3 && !wcscmp(argv[1], L"pair")) return PairMain(argv[2]);
+    for (int i = 2; i < argc; ++i) { // network options, both modes
+        char v[MAX_PATH];
+        WideCharToMultiByte(CP_UTF8, 0, argv[i], -1, v, MAX_PATH, nullptr, nullptr);
+        const std::string a = v;
+        if (a.rfind("model=", 0) == 0) g_modelDir = a.substr(6);
+        else if (a.rfind("pad=", 0) == 0) g_pad = static_cast<uint32_t>(std::atoi(a.c_str() + 4));
+        else if (a.rfind("work=", 0) == 0) g_work = static_cast<uint32_t>(std::atoi(a.c_str() + 5));
+        else if (a.rfind("out=", 0) == 0) g_outName = a.substr(4);
+    }
+    if (argc >= 3 && !wcscmp(argv[1], L"pair")) return PairMain(argv[2]);
     if (argc < 4) {
         std::printf("usage: fgtest <background.jpg> <cut.jpg> <out-dir> [w=1920 h=1080 speed=1 ...]\n");
         return 2;
