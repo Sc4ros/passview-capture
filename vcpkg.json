@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
   "name": "passview",
-  "version-semver": "1.2.1",
+  "version-semver": "1.2.2",
   "description": "PassView - zero-latency capture card viewer & virtual camera for Windows",
   "homepage": "https://github.com/Sc4ros/passview-capture",
   "license": "MIT",
