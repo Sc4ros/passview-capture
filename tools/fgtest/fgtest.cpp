@@ -10,6 +10,7 @@
 //   fgtest pair <dir>      (interpolate dir\previous.ppm and dir\next.ppm into dir\generated.ppm,
 //                           PSNR against dir\truth.ppm when there is one)
 //   both: model=<dir> pad=<32|64|128> (another RIFE network) work=<width> (RIFE's largest work width)
+//   fgtest sharpen <in.ppm> <out.ppm> <0..1> [outW outH]   (PassView's "Netteté" draw, GPU time)
 
 #include <windows.h>
 #include <d3d11.h>
@@ -22,7 +23,10 @@
 #include <string>
 #include <vector>
 
+#include "PSBlitSharp.h"
+#include "VSFullscreen.h"
 #include "render/FrameGen.h"
+#include "render/Sharpen.h"
 #include "render/RifeEngine.h"
 #include "render/FrameSignature.h"
 
@@ -321,8 +325,110 @@ int PairMain(const wchar_t* dirW)
 
 } // namespace
 
+// The renderer's sharpened draw (VSFullscreen + PSBlitSharp) of a picture into a target of any size.
+int SharpenMain(int argc, wchar_t** argv)
+{
+    auto utf8 = [](const wchar_t* w) {
+        char v[MAX_PATH]{};
+        WideCharToMultiByte(CP_UTF8, 0, w, -1, v, MAX_PATH, nullptr, nullptr);
+        return std::string(v);
+    };
+    std::vector<uint8_t> src;
+    int sw = 0, sh = 0;
+    if (!LoadPpm(utf8(argv[2]), src, sw, sh)) {
+        std::printf("Lecture impossible : %s\n", utf8(argv[2]).c_str());
+        return 1;
+    }
+    const float amount = static_cast<float>(_wtof(argv[4]));
+    const int ow = argc >= 7 ? _wtoi(argv[5]) : sw, oh = argc >= 7 ? _wtoi(argv[6]) : sh;
+    ComPtr<ID3D11Device> dev;
+    ComPtr<ID3D11DeviceContext> ctx;
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &ctx)))
+        return 1;
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = sw;
+    td.Height = sh;
+    td.MipLevels = td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA init{src.data(), UINT(sw * 4), 0};
+    ComPtr<ID3D11Texture2D> inTex, outTex, staging;
+    ComPtr<ID3D11ShaderResourceView> inSrv;
+    ComPtr<ID3D11RenderTargetView> rtv;
+    if (FAILED(dev->CreateTexture2D(&td, &init, &inTex))) return 1;
+    dev->CreateShaderResourceView(inTex.Get(), nullptr, &inSrv);
+    td.Width = ow;
+    td.Height = oh;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET;
+    if (FAILED(dev->CreateTexture2D(&td, nullptr, &outTex))) return 1;
+    dev->CreateRenderTargetView(outTex.Get(), nullptr, &rtv);
+    td.BindFlags = 0;
+    td.Usage = D3D11_USAGE_STAGING;
+    td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    dev->CreateTexture2D(&td, nullptr, &staging);
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11PixelShader> ps;
+    dev->CreateVertexShader(g_VSFullscreen, sizeof(g_VSFullscreen), nullptr, &vs);
+    dev->CreatePixelShader(g_PSBlitSharp, sizeof(g_PSBlitSharp), nullptr, &ps);
+    float p[4]{};
+    if (!pv::SharpenParams(amount, sw, sh, p)) {
+        std::printf("Nettete a 0 : PassView dessine alors sans ce shader\n");
+        return 1;
+    }
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = sizeof p;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    D3D11_SUBRESOURCE_DATA cbData{p, 0, 0};
+    ComPtr<ID3D11Buffer> cb;
+    dev->CreateBuffer(&bd, &cbData, &cb);
+    ID3D11RenderTargetView* rt = rtv.Get();
+    ctx->OMSetRenderTargets(1, &rt, nullptr);
+    D3D11_VIEWPORT vp{0, 0, float(ow), float(oh), 0, 1};
+    ctx->RSSetViewports(1, &vp);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->VSSetShader(vs.Get(), nullptr, 0);
+    ctx->PSSetShader(ps.Get(), nullptr, 0);
+    ID3D11Buffer* cbs = cb.Get();
+    ctx->PSSetConstantBuffers(1, 1, &cbs);
+    ID3D11ShaderResourceView* srv = inSrv.Get();
+    ctx->PSSetShaderResources(0, 1, &srv);
+    // GPU time of the draw: timestamps around 50 draws.
+    D3D11_QUERY_DESC qd{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+    ComPtr<ID3D11Query> disjoint, t0, t1;
+    dev->CreateQuery(&qd, &disjoint);
+    qd.Query = D3D11_QUERY_TIMESTAMP;
+    dev->CreateQuery(&qd, &t0);
+    dev->CreateQuery(&qd, &t1);
+    ctx->Draw(3, 0); // warm-up
+    ctx->Begin(disjoint.Get());
+    ctx->End(t0.Get());
+    for (int i = 0; i < 50; ++i) ctx->Draw(3, 0);
+    ctx->End(t1.Get());
+    ctx->End(disjoint.Get());
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
+    while (ctx->GetData(disjoint.Get(), &dj, sizeof dj, 0) != S_OK) Sleep(1);
+    UINT64 a = 0, b = 0;
+    while (ctx->GetData(t0.Get(), &a, sizeof a, 0) != S_OK) Sleep(1);
+    while (ctx->GetData(t1.Get(), &b, sizeof b, 0) != S_OK) Sleep(1);
+    ctx->CopyResource(staging.Get(), outTex.Get());
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (FAILED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m))) return 1;
+    FILE* f = nullptr;
+    if (fopen_s(&f, utf8(argv[3]).c_str(), "wb") || !f) return 1;
+    std::fprintf(f, "P6\n%d %d\n255\n", ow, oh);
+    for (int y = 0; y < oh; ++y)
+        for (int x = 0; x < ow; ++x) std::fwrite(static_cast<uint8_t*>(m.pData) + size_t(m.RowPitch) * y + x * 4, 1, 3, f);
+    std::fclose(f);
+    ctx->Unmap(staging.Get(), 0);
+    std::printf("Nettete %.2f : %dx%d -> %dx%d, %.3f ms GPU par image%s\n", amount, sw, sh, ow, oh,
+        dj.Disjoint ? 0.0 : double(b - a) / double(dj.Frequency) * 1000.0 / 50.0, dj.Disjoint ? " (mesure invalide)" : "");
+    return 0;
+}
+
 int wmain(int argc, wchar_t** argv)
 {
+    if (argc >= 5 && !wcscmp(argv[1], L"sharpen")) return SharpenMain(argc, argv);
     for (int i = 2; i < argc; ++i) { // network options, both modes
         char v[MAX_PATH];
         WideCharToMultiByte(CP_UTF8, 0, argv[i], -1, v, MAX_PATH, nullptr, nullptr);

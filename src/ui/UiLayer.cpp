@@ -576,6 +576,27 @@ void UiLayer::DrawSettingsPanel(const UiFrameInput& in, UiActions& out)
     }
 
     ImGui::Dummy(ImVec2(0, S(4)));
+    {
+        const int pct = static_cast<int>(std::lround(s.sharpness * 100.0f));
+        const std::string value = pct <= 0 ? "Désactivée" : std::format("{} %", pct);
+        ImGui::BeginGroup();
+        SettingLabel("Netteté",
+            "Rend l'image plus nette à l'écran (AMD FidelityFX CAS), images générées comprises : les bords et les "
+            "petits détails ressortent, sans halo sur les zones unies. Aucune latence en plus. 50 % est un bon "
+            "départ ; trop haut, le bruit de la carte ressort aussi. La caméra virtuelle reçoit l'image d'origine.");
+        ImGui::EndGroup();
+        ImGui::SameLine(full - ImGui::CalcTextSize(value.c_str()).x);
+        ImGui::PushStyleColor(ImGuiCol_Text, pct <= 0 ? color::TextFaint : color::TextDim);
+        ImGui::TextUnformatted(value.c_str());
+        ImGui::PopStyleColor();
+        float v = s.sharpness;
+        if (SlimSlider("##sharpness", &v, full, ImGui::GetFrameHeight())) {
+            s.sharpness = std::round(v * 20.0f) / 20.0f; // steps of 5 %
+            out.settingsChanged = true;
+        }
+    }
+
+    ImGui::Dummy(ImVec2(0, S(4)));
     ImGui::BeginGroup();
     SettingLabel("VSync", "Désactivée = latence minimale (recommandé). Active-la seulement si tu vois des déchirures gênantes.");
     ImGui::EndGroup();

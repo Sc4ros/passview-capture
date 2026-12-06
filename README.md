@@ -117,6 +117,10 @@ La caméra virtuelle ne transporte que l'image. Pour le son dans OBS :
 
 - **Carte de capture / Résolution** : « Automatique » choisit la carte la plus adaptée et son meilleur
   mode (1080p60 non compressé de préférence).
+- **Netteté** (Affichage, désactivée par défaut) : rend l'image plus nette à l'écran avec AMD
+  FidelityFX CAS, images générées comprises. Les bords et les petits détails ressortent, les zones
+  unies restent propres. ≈ 0,1 ms de calcul, aucune latence en plus ; 50 % est un bon départ. La
+  caméra virtuelle reçoit l'image d'origine.
 - **Plage de couleurs** : si les noirs paraissent gris ou les ombres bouchées, essaie Limitée/Complète.
 - **Audio** : entrée « Automatique » = l'entrée audio qui appartient physiquement à ta carte ;
   sortie « par défaut » suit Windows quand tu changes de casque.
@@ -238,6 +242,9 @@ Works with any console and any UVC (driverless) capture card.
 - A clean UI that **gets out of the way** while you play.
 - **Generated frames (option)**: a game running at 30 fps is shown at 60 fps; PassView computes the
   in-between picture on the GPU with the RIFE neural network. Off by default (see below).
+- **Sharpness (option)**: AMD FidelityFX CAS on screen, generated frames included (Settings ›
+  Display › Netteté). About 0.1 ms of GPU work, no added latency. The virtual camera gets the
+  original picture.
 
 ### Install
 

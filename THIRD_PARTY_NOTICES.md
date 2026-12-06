@@ -16,6 +16,7 @@ PassView is MIT-licensed (see `LICENSE`). It includes or links the following com
 | [ncnn](https://github.com/Tencent/ncnn) by Tencent | Runs RIFE on the GPU through Vulkan (built without OpenMP) | BSD-3-Clause (a few files zlib) | via vcpkg, overlay port `vcpkg-ports/ncnn` |
 | [glslang](https://github.com/KhronosGroup/glslang) by Khronos | Compiles ncnn's GPU shaders (linked by ncnn) | BSD-3-Clause, BSD-2-Clause, MIT, Apache-2.0 | via vcpkg |
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) by Khronos | Vulkan definitions used by ncnn | Apache-2.0 OR MIT | via vcpkg |
+| [FidelityFX CAS](https://github.com/GPUOpen-Effects/FidelityFX-CAS) by AMD | The "Netteté" setting: its sharpen-only filter, ported to HLSL (`src/render/Shaders.hlsl`, `PSBlitSharp`) | MIT | `third_party/amd-cas/LICENSE.txt` |
 | [Inter](https://github.com/rsms/inter) | UI font | SIL OFL 1.1 | `assets/fonts/Inter-LICENSE.txt` |
 | [Font Awesome 6 Free](https://fontawesome.com) (Solid) | Icons | Font: SIL OFL 1.1 · Icons: CC BY 4.0 | `assets/fonts/FontAwesome-LICENSE.txt` |
 

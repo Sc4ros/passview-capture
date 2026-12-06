@@ -8,6 +8,8 @@
 #include <cstring>
 
 #include "PSBlit.h"
+#include "PSBlitSharp.h"
+#include "Sharpen.h"
 #include "PSNv12.h"
 #include "PSPlanar.h"
 #include "PSYuy2.h"
@@ -58,9 +60,12 @@ void Renderer::Shutdown()
     hasFrame_ = false;
     neutralChroma_.Reset();
     colorCb_.Reset();
+    sharpenCb_.Reset();
+    for (float& v : sharpenParams_) v = 0.0f;
     rasterizer_.Reset();
     linearClamp_.Reset();
     psBlit_.Reset();
+    psBlitSharp_.Reset();
     psPlanar_.Reset();
     psNv12_.Reset();
     psYuy2_.Reset();
@@ -184,6 +189,7 @@ HRESULT Renderer::CreatePipelineObjects()
     PV_CHECK(device_->CreatePixelShader(g_PSNv12, sizeof(g_PSNv12), nullptr, &psNv12_));
     PV_CHECK(device_->CreatePixelShader(g_PSPlanar, sizeof(g_PSPlanar), nullptr, &psPlanar_));
     PV_CHECK(device_->CreatePixelShader(g_PSBlit, sizeof(g_PSBlit), nullptr, &psBlit_));
+    PV_CHECK(device_->CreatePixelShader(g_PSBlitSharp, sizeof(g_PSBlitSharp), nullptr, &psBlitSharp_));
 
     D3D11_SAMPLER_DESC samp{};
     samp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -203,6 +209,8 @@ HRESULT Renderer::CreatePipelineObjects()
     cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     cb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     PV_CHECK(device_->CreateBuffer(&cb, nullptr, &colorCb_));
+    cb.ByteWidth = sizeof(sharpenParams_);
+    PV_CHECK(device_->CreateBuffer(&cb, nullptr, &sharpenCb_));
 
     const uint8_t mid = 128;
     D3D11_TEXTURE2D_DESC td{};
@@ -456,7 +464,7 @@ void Renderer::BeginFrame(bool videoVisible)
     context_->RSSetViewports(1, &vp);
 }
 
-void Renderer::DrawVideo(ScaleMode mode, ID3D11ShaderResourceView* source)
+void Renderer::DrawVideo(ScaleMode mode, ID3D11ShaderResourceView* source, float sharpness)
 {
     if (!hasFrame_ || !frameSrv_ || backW_ == 0 || backH_ == 0) return;
 
@@ -484,7 +492,22 @@ void Renderer::DrawVideo(ScaleMode mode, ID3D11ShaderResourceView* source)
     context_->IASetInputLayout(nullptr);
     context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context_->VSSetShader(vsFullscreen_.Get(), nullptr, 0);
-    context_->PSSetShader(psBlit_.Get(), nullptr, 0);
+    float p[4]{};
+    if (psBlitSharp_ && sharpenCb_ && SharpenParams(sharpness, frameW_, frameH_, p)) {
+        if (std::memcmp(p, sharpenParams_, sizeof p) != 0) {
+            D3D11_MAPPED_SUBRESOURCE m{};
+            if (SUCCEEDED(context_->Map(sharpenCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+                std::memcpy(m.pData, p, sizeof p);
+                context_->Unmap(sharpenCb_.Get(), 0);
+                std::memcpy(sharpenParams_, p, sizeof p);
+            }
+        }
+        ID3D11Buffer* cb = sharpenCb_.Get();
+        context_->PSSetConstantBuffers(1, 1, &cb);
+        context_->PSSetShader(psBlitSharp_.Get(), nullptr, 0);
+    } else {
+        context_->PSSetShader(psBlit_.Get(), nullptr, 0);
+    }
     ID3D11SamplerState* s = linearClamp_.Get();
     context_->PSSetSamplers(0, 1, &s);
     ID3D11ShaderResourceView* srv = source ? source : frameSrv_.Get();

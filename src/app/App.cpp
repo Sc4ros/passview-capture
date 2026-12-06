@@ -661,7 +661,7 @@ void App::Tick(bool force)
     const bool videoVisible = renderer_.HasFrame();
     renderer_.BeginFrame(videoVisible);
     renderer_.DrawVideo(settings_.stretch ? ScaleMode::Stretch : ScaleMode::KeepAspect,
-        settings_.frameGen && videoVisible ? displaySrv_.Get() : nullptr);
+        settings_.frameGen && videoVisible ? displaySrv_.Get() : nullptr, settings_.sharpness);
 
     if (std::string v; updates_.TakeNewVersion(v)) {
         newVersion_ = v;

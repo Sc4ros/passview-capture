@@ -60,7 +60,8 @@ public:
     void BeginGpuTimer(uint64_t seq);
     void BeginFrame(bool videoVisible);
     // source: picture to draw instead of the current frame (frame generation), same size.
-    void DrawVideo(ScaleMode mode, ID3D11ShaderResourceView* source = nullptr);
+    // sharpness: "Netteté", 0 = off (plain bilinear), up to 1 (AMD CAS, see Shaders.hlsl).
+    void DrawVideo(ScaleMode mode, ID3D11ShaderResourceView* source = nullptr, float sharpness = 0.0f);
     void EndFrame();
     HRESULT Present(bool vsync);
 
@@ -103,10 +104,12 @@ private:
     uint32_t backW_ = 0, backH_ = 0;
 
     Microsoft::WRL::ComPtr<ID3D11VertexShader> vsFullscreen_;
-    Microsoft::WRL::ComPtr<ID3D11PixelShader> psYuy2_, psNv12_, psPlanar_, psBlit_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> psYuy2_, psNv12_, psPlanar_, psBlit_, psBlitSharp_;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> linearClamp_;
     Microsoft::WRL::ComPtr<ID3D11RasterizerState> rasterizer_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> colorCb_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> sharpenCb_;
+    float sharpenParams_[4] = {}; // what sharpenCb_ holds
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> neutralChroma_; // 1x1 = 128, for grayscale JPEG
 
     DynTex yuy2_, lumaY_, chromaUV_, planeCb_, planeCr_;

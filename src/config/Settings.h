@@ -25,6 +25,7 @@ struct Settings {
     // Display
     bool vsync = false;
     bool stretch = false; // false = keep aspect ratio
+    float sharpness = 0.0f; // "Netteté" on screen: 0 = off, up to 1 (AMD CAS)
     ColorRangeOverride colorRange = ColorRangeOverride::Auto;
     bool showStats = false;
     // "Images générées": in-between pictures for 30 images/s games, computed by RIFE (+2 capture

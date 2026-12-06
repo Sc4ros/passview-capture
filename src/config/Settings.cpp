@@ -85,6 +85,8 @@ Settings LoadSettings()
         const json& d = j["display"];
         Read(d, "vsync", s.vsync);
         Read(d, "stretch", s.stretch);
+        Read(d, "sharpness", s.sharpness);
+        if (!(s.sharpness >= 0.0f && s.sharpness <= 1.0f)) s.sharpness = 0.0f; // NaN or out of range: off
         Read(d, "showStats", s.showStats);
         Read(d, "frameGeneration", s.frameGen); // "frameGenerationMethod" (Rapide/Qualité IA) is gone: ignored
         std::string precision;
@@ -145,6 +147,7 @@ bool SaveSettings(const Settings& s)
     j["display"] = {
         {"vsync", s.vsync},
         {"stretch", s.stretch},
+        {"sharpness", s.sharpness},
         {"showStats", s.showStats},
         {"frameGeneration", s.frameGen},
         {"frameGenerationPrecision", s.frameGenHighPrecision ? "high" : "normal"},
