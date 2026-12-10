@@ -9,6 +9,7 @@
 
 #include "pipeline/LatencyStats.h"
 #include "render/FrameSignature.h"
+#include "render/RifeEngine.h"
 
 namespace pv {
 
@@ -27,8 +28,6 @@ namespace pv {
 // nothing is added. Until RIFE is ready (or if it cannot run), pictures go straight through too.
 // If RIFE is late for one picture, the real picture B is shown instead of A|B (no in-between
 // for that picture, never a wait).
-class RifeEngine;
-
 class FrameGen {
 public:
     struct Output {
@@ -133,6 +132,8 @@ private:
     bool midShown_ = false;               // the in-between of (prev_, pending_) was shown (or skipped)
     uint64_t jobId_ = 0;                  // RIFE job of the pending pair
     uint64_t nextJobId_ = 1;
+    RifeEngine::Job rifeJob_;             // kept only for their memory, reused from one pair to the next
+    RifeEngine::Result rifeResult_;
     uint64_t rifeFrames_ = 0, rifeLate_ = 0;
 
     struct DeferredStore {

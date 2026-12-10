@@ -9,7 +9,6 @@
 #include "CSRifeDown.h"
 #include "CSRifeOverlay.h"
 #include "CSRifeWarp.h"
-#include "render/RifeEngine.h"
 #include "util/HResult.h"
 
 using Microsoft::WRL::ComPtr;
@@ -330,18 +329,18 @@ bool FrameGen::Shrink(Slot& s)
 void FrameGen::StartRife(int a, int b)
 {
     if (slots_[a].low.empty() || slots_[b].low.empty()) return; // a downscale failed: the real picture is shown
-    RifeEngine::Job job;
+    RifeEngine::Job& job = rifeJob_;
     job.id = jobId_ = nextJobId_++;
     job.width = lowW_;
     job.height = lowH_;
     job.a = slots_[a].low;
     job.b = slots_[b].low;
-    rife_->Submit(std::move(job));
+    rife_->Submit(job);
 }
 
 bool FrameGen::FinishRife(const Slot& a, const Slot& b, double waitMs)
 {
-    RifeEngine::Result r;
+    RifeEngine::Result& r = rifeResult_;
     const uint32_t pw = rife_->Padded(lowW_), ph = rife_->Padded(lowH_);
     if (!rife_ || !jobId_ || !rife_->Take(jobId_, r, waitMs) || r.width != lowW_ || r.height != lowH_ ||
         r.flow.size() != size_t(pw) * ph * 4 || r.mask.size() != size_t(pw) * ph)

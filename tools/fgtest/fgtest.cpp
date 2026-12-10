@@ -10,12 +10,15 @@
 //   fgtest pair <dir>      (interpolate dir\previous.ppm and dir\next.ppm into dir\generated.ppm,
 //                           PSNR against dir\truth.ppm when there is one)
 //   both: model=<dir> pad=<32|64|128> (another RIFE network) work=<width> (RIFE's largest work width)
+//   fgtest bench [work=<width>]   (RIFE's time per picture at the pace of a 30 images/s game)
 //   fgtest sharpen <in.ppm> <out.ppm> <0..1> [outW outH]   (PassView's "Netteté" draw, GPU time)
 
 #include <windows.h>
+#include <timeapi.h>
 #include <d3d11.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#pragma comment(lib, "winmm.lib")
 
 #include <algorithm>
 #include <cmath>
@@ -323,6 +326,51 @@ int PairMain(const wchar_t* dirW)
     return 0;
 }
 
+// fgtest bench [work=<width>] : RIFE's time per picture at a 30 images/s game's pace (the GPU rests
+// between two pictures, as in real use, so its clocks are the real ones).
+int BenchMain()
+{
+    pv::RifeEngine rife;
+    if (!StartRife(rife)) return 1;
+    uint32_t w = 0, h = 0;
+    rife.WorkSize(1920, 1080, w, h);
+    const size_t n = size_t(rife.Padded(w)) * rife.Padded(h) * 3;
+    pv::RifeEngine::Job job;
+    job.width = w;
+    job.height = h;
+    job.a.resize(n);
+    job.b.resize(n);
+    for (size_t i = 0; i < n; ++i) {
+        job.a[i] = static_cast<uint16_t>(0x3000 + (i * 2654435761u >> 22)); // half floats, 0.1 .. 0.5
+        job.b[i] = static_cast<uint16_t>(0x3000 + ((i + 3) * 2654435761u >> 22));
+    }
+    std::vector<double> ms;
+    pv::RifeEngine::Job j;
+    pv::RifeEngine::Result r;
+    for (int i = 0; i < 180; ++i) {
+        const ULONGLONG t0 = GetTickCount64();
+        j = job;
+        j.id = i + 1;
+        LARGE_INTEGER f, a, b;
+        QueryPerformanceFrequency(&f);
+        QueryPerformanceCounter(&a);
+        rife.Submit(j);
+        if (!rife.Take(i + 1, r, 1000.0)) return 1;
+        QueryPerformanceCounter(&b);
+        if (i >= 30) {
+            ms.push_back(double(b.QuadPart - a.QuadPart) * 1000.0 / double(f.QuadPart));
+        }
+        const ULONGLONG spent = GetTickCount64() - t0;
+        if (spent < 33) Sleep(static_cast<DWORD>(33 - spent));
+    }
+    double sum = 0;
+    for (double v : ms) sum += v;
+    std::sort(ms.begin(), ms.end());
+    std::printf("RIFE %ux%d : moy %.1f ms, mediane %.1f, 95 %% sous %.1f, max %.1f\n", w, int(h), sum / ms.size(),
+        ms[ms.size() / 2], ms[ms.size() * 95 / 100], ms.back());
+    return 0;
+}
+
 } // namespace
 
 // The renderer's sharpened draw (VSFullscreen + PSBlitSharp) of a picture into a target of any size.
@@ -439,6 +487,10 @@ int wmain(int argc, wchar_t** argv)
         else if (a.rfind("out=", 0) == 0) g_outName = a.substr(4);
     }
     if (argc >= 3 && !wcscmp(argv[1], L"pair")) return PairMain(argv[2]);
+    if (argc >= 2 && !wcscmp(argv[1], L"bench")) {
+        timeBeginPeriod(1);
+        return BenchMain();
+    }
     if (argc < 4) {
         std::printf("usage: fgtest <background.jpg> <cut.jpg> <out-dir> [w=1920 h=1080 speed=1 ...]\n");
         return 2;
