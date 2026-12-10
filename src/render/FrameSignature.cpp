@@ -31,14 +31,22 @@ void ComputeSignature(const uint8_t* luma, int64_t pitch, uint32_t pixelStride, 
     }
 }
 
-uint32_t ChangedBlocks(const FrameSignature& a, const FrameSignature& b, int tolerance)
+float PictureChange(const FrameSignature& a, const FrameSignature& b)
 {
-    if (!a.Valid() || a.cols != b.cols || a.rows != b.rows || a.sums.size() != b.sums.size()) return UINT32_MAX;
-    const int limit = tolerance * 16;
-    uint32_t changed = 0;
+    if (!a.Valid() || a.cols != b.cols || a.rows != b.rows || a.sums.size() != b.sums.size()) return 1e6f;
+    int first = 0, second = 0; // the two largest changes
     const size_t n = a.sums.size();
-    for (size_t i = 0; i < n; ++i) changed += std::abs(int{a.sums[i]} - int{b.sums[i]}) > limit;
-    return changed;
+    for (size_t i = 0; i < n; ++i) {
+        const int d = std::abs(int{a.sums[i]} - int{b.sums[i]});
+        if (d <= second) continue;
+        if (d > first) {
+            second = first;
+            first = d;
+        } else {
+            second = d;
+        }
+    }
+    return static_cast<float>(second) / 16.0f; // 16 samples per block
 }
 
 } // namespace pv

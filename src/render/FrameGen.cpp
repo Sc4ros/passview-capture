@@ -1,7 +1,6 @@
 #include "render/FrameGen.h"
 
 #include <algorithm>
-#include <bit>
 #include <cstring>
 #include <string>
 #include <utility>
@@ -10,6 +9,7 @@
 #include "CSRifeOverlay.h"
 #include "CSRifeWarp.h"
 #include "util/HResult.h"
+#include "util/Time.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -25,24 +25,6 @@ struct RifeParams {
     float padSize[2]; // RIFE's planes: work size rounded up to multiples of 32
 };
 static_assert(sizeof(RifeParams) == 48);
-
-// Among the last 16 frames (30 images/s = 8 copies + 8 new pictures, 24 = ~10 copies,
-// 20 = ~11, 40 = ~5): generation starts with at least 7 copies and 4 new pictures, so games
-// at 40 images/s and more are left alone (a midpoint picture would not make them smoother).
-// It stops when copies get rare (game back to 40-60 images/s) or new pictures do (still image,
-// menu, pause: nothing to interpolate, so no reason to delay anything).
-constexpr int kEnterDups = 7;
-constexpr int kEnterNew = 4;
-constexpr int kLeaveDups = 5; // 40 images/s gives 5-6 copies: stop (and 7 are needed to start again)
-constexpr int kLeaveNew = 1;
-// Fast start: the last 8 frames already show a clean "new, copy, new, copy" rhythm (never two
-// new pictures in a row): no need to wait for the full 16-frame window.
-constexpr int kFastWindow = 8;
-constexpr int kFastMin = 3;
-// Copies must be spread out, not bunched: "new, copy" must alternate at least this often in the
-// 16-frame window. A 60 images/s game turning into a still image (9 new then 7 copies) is not a
-// 30 images/s game.
-constexpr int kEnterRhythm = 6; // 30 images/s = 8, 24 = 6-7, 40 = 5 at most (20 = 5: fast start)
 
 uint32_t DivUp(uint32_t a, uint32_t b) { return (a + b - 1) / b; }
 
@@ -126,9 +108,7 @@ void FrameGen::Release()
 void FrameGen::Reset()
 {
     prev_ = pending_ = -1;
-    dupHistory_ = 0;
-    seen_ = 0;
-    active_ = false;
+    cadence_.Reset();
     generating_ = false;
     pairRife_ = false;
     midShown_ = false;
@@ -392,33 +372,24 @@ FrameGen::Output FrameGen::Process(ID3D11Texture2D* frame, ID3D11ShaderResourceV
 
     // Copy of the newest real picture (the one not shown yet, if any)?
     const int latest = pending_ >= 0 ? pending_ : prev_;
-    const bool duplicate = latest >= 0 && signature.Valid() &&
-                           ChangedBlocks(signature, slots_[latest].signature, tuning_.dupTolerance) <= tuning_.dupMaxBlocks;
-    dupHistory_ = (dupHistory_ << 1) | (duplicate ? 1u : 0u);
-    ++seen_;
-    const int window = static_cast<int>(std::min<uint64_t>(seen_, 16));
-    const int dups = std::popcount(dupHistory_ & 0xFFFFu);
-    const int fresh = window - dups;
-    const uint32_t freshBits = ~dupHistory_ & 0xFFu; // last 8 frames, 1 = new picture
-    const int fastDups = std::popcount(dupHistory_ & 0xFFu);
-    const bool fastRhythm = seen_ >= kFastWindow && fastDups >= kFastMin && kFastWindow - fastDups >= kFastMin &&
-                            (freshBits & (freshBits >> 1)) == 0;
-    const uint32_t dup16 = dupHistory_ & 0xFFFFu, fresh16 = ~dupHistory_ & 0xFFFFu;
-    const int rhythm = std::popcount((fresh16 >> 1) & dup16); // a new picture, then its copy
-    if (!active_ && ((window >= 16 && dups >= kEnterDups && fresh >= kEnterNew && rhythm >= kEnterRhythm) || fastRhythm)) {
-        active_ = true;
-        std::string bits; // oldest first: N = new picture, c = copy
-        for (int i = window - 1; i >= 0; --i) bits += (dupHistory_ >> i) & 1u ? 'c' : 'N';
-        log::Info("Images générées: jeu à 30 images/s (ou moins) détecté, génération active ({}{})", bits,
-            fastRhythm ? ", démarrage rapide" : "");
-    } else if (active_ && window >= 16 && !fastRhythm && (dups <= kLeaveDups || fresh <= kLeaveNew)) {
-        // Judged on a full window, and never while the last 8 frames still show the 30 images/s
-        // rhythm (right after a fast start, the window still holds the frames before it).
-        active_ = false;
-        log::Info("Images générées: en veille ({})", dups <= kLeaveDups ? "jeu à plus de 30 images/s" : "image fixe");
+    const float change = latest >= 0 && signature.Valid() ? PictureChange(signature, slots_[latest].signature) : 1e6f;
+    const bool duplicate = cadence_.IsCopy(change);
+    if (duplicate) copyChangeMax_ = std::max(copyChangeMax_, change);
+    else newChangeMin_ = std::min(newChangeMin_, change);
+    const Cadence::Event event = cadence_.Add(duplicate, change);
+    if (event == Cadence::Event::Started) {
+        ++starts_;
+        log::Info("Images générées: jeu à 30 images/s (ou moins) détecté, génération active ({})", cadence_.History());
+    } else if (event != Cadence::Event::None) {
+        log::Info("Images générées: en veille ({}) | écarts: copies jusqu'à {:.1f}, nouvelles dès {:.1f}",
+            event == Cadence::Event::TooFast ? "jeu à plus de 30 images/s" : "image fixe", copyChangeMax_, newChangeMin_);
+    }
+    if (event != Cadence::Event::None) {
+        copyChangeMax_ = 0;
+        newChangeMin_ = 1e6f;
     }
     // In-betweens only once RIFE is ready: until then (or if it cannot run) pictures go straight through.
-    generating_ = active_ && rife_ && rife_->Ready() && EnsureRifeSize();
+    generating_ = cadence_.Active() && rife_ && rife_->Ready() && EnsureRifeSize();
 
     auto showSlot = [&](int slot) {
         out.srv = slots_[slot].colorSrv.Get();
@@ -436,7 +407,14 @@ FrameGen::Output FrameGen::Process(ID3D11Texture2D* frame, ID3D11ShaderResourceV
         if (pending_ >= 0 && prev_ >= 0 && !midShown_) {
             // The in-between of (prev_, pending_), computed by RIFE during the last frame.
             midShown_ = true;
-            if (FinishRife(slots_[prev_], slots_[pending_], tuning_.rifeWaitMs)) {
+            // This frame follows the pending one: the time between them is the card's frame time.
+            const double frameMs = time::ToMs(timing.tArrival - slots_[pending_].timing.tArrival);
+            double wait = tuning_.rifeWaitMs;
+            if (frameMs > 1.0) {
+                const double spent = time::ToMs(time::Now() - std::max(timing.tArrival, timing.tDecoded));
+                wait = std::clamp(frameMs * tuning_.rifeWaitShare - spent, 0.0, wait);
+            }
+            if (FinishRife(slots_[prev_], slots_[pending_], wait)) {
                 ++rifeFrames_;
                 showGenerated();
                 return out;
