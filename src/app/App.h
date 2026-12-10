@@ -55,6 +55,9 @@ private:
     void Tick(bool force);
     void ApplyUiActions(const ui::UiActions& a);
     void UpdateCursor();
+    // Playing on the console is not activity for Windows (no mouse, no keyboard): without this the
+    // screen turns off mid-game.
+    void UpdateKeepAwake(PipelineState state);
     void SetFullscreen(bool on);
     void MarkSettingsDirty();
     void SaveSettingsNow(bool async);
@@ -100,6 +103,8 @@ private:
     bool imguiReady_ = false;
     bool trackingMouse_ = false;
     bool cursorHidden_ = false;
+    bool keepAwake_ = false;     // Windows is being asked not to turn the screen off
+    int64_t keepAwakeQpc_ = 0;   // last time the video was playing in a visible window
     POINT lastMouse_{-1, -1};
     float dpiScale_ = 1.0f;
     int64_t lastRenderQpc_ = 0;

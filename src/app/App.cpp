@@ -33,6 +33,9 @@ constexpr double kIdleRedrawMs = 16.0;
 constexpr double kStallRedrawMs = 100.0;
 // Settings are written this long after the last change (and on exit).
 constexpr double kSaveDelayMs = 500.0;
+// The screen is kept on this long after the video stops, so a console restart or a resolution
+// change does not turn it off.
+constexpr double kKeepAwakeGraceMs = 60000.0;
 
 std::mutex g_saveMutex;
 
@@ -130,6 +133,7 @@ int App::Run(const AppOptions& options)
         if (!running) break;
 
         Tick(false);
+        UpdateKeepAwake(state);
 
         if (settingsDirtyQpc_ && time::ToMs(time::Now() - settingsDirtyQpc_) > kSaveDelayMs) SaveSettingsNow(true);
 
@@ -140,6 +144,7 @@ int App::Run(const AppOptions& options)
         }
     }
 
+    SetThreadExecutionState(ES_CONTINUOUS); // the screen may turn off again
     audio_.Stop();
     camera_.Stop();
     if (cameraJob_.joinable()) cameraJob_.join();
@@ -344,6 +349,10 @@ std::optional<LRESULT> App::OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             audioListQpc_ = 0;
         }
         return std::nullopt;
+    case WM_SYSCOMMAND:
+        // SetThreadExecutionState does not stop screen savers: refusing this message does.
+        if ((wp & 0xFFF0) == SC_SCREENSAVE && keepAwake_) return 0;
+        return std::nullopt;
     case WM_DISPLAYCHANGE:
         window_.RefitFullscreen();
         resizePending_ = true;
@@ -406,6 +415,20 @@ void App::UpdateCursor()
     if (PtInRect(&rc, p) && GetForegroundWindow() == window_.Handle()) {
         SetCursor(hide ? nullptr : LoadCursorW(nullptr, IDC_ARROW));
     }
+}
+
+void App::UpdateKeepAwake(PipelineState state)
+{
+    const int64_t now = time::Now();
+    const bool minimized = IsIconic(window_.Handle()) != FALSE;
+    if (state == PipelineState::Streaming && !minimized) keepAwakeQpc_ = now;
+    const bool keep = !minimized && keepAwakeQpc_ && time::ToMs(now - keepAwakeQpc_) < kKeepAwakeGraceMs;
+    if (keep == keepAwake_) return;
+    // The request belongs to this thread and lasts until it is replaced: one call per change.
+    const EXECUTION_STATE wanted = keep ? ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED : ES_CONTINUOUS;
+    if (!SetThreadExecutionState(wanted)) log::Warn("Mise en veille: Windows a refusé la demande");
+    keepAwake_ = keep;
+    log::Info("Écran gardé allumé: {}", keep ? "oui" : "non");
 }
 
 void App::ApplyUiActions(const ui::UiActions& a)

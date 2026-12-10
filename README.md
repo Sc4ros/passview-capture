@@ -43,6 +43,7 @@ Fonctionne avec n'importe quelle console (Xbox, PlayStation, Switch…) et n'imp
 - **Ça repart tout seul** : carte débranchée/rebranchée, sortie de veille, changement de résolution,
   console éteinte/rallumée.
 - Interface sobre qui **disparaît** quand tu joues (la souris immobile cache tout).
+- **L'écran reste allumé** tant que l'image de la console est affichée, même sans toucher au PC.
 - **Images générées (option)** : un jeu à 30 images/s s'affiche à 60 images/s ; PassView calcule
   l'image intermédiaire sur la carte graphique avec le réseau de neurones RIFE. Désactivé par défaut
   (voir plus bas).
@@ -240,6 +241,7 @@ Works with any console and any UVC (driverless) capture card.
 - **Audio** with a queue capped at 40 ms so it stays in sync.
 - **Recovers by itself**: card unplugged/replugged, sleep/resume, resolution change, console restart.
 - A clean UI that **gets out of the way** while you play.
+- **Keeps the screen on** while the console's picture is shown, even if you never touch the PC.
 - **Generated frames (option)**: a game running at 30 fps is shown at 60 fps; PassView computes the
   in-between picture on the GPU with the RIFE neural network. Off by default (see below).
 - **Sharpness (option)**: AMD FidelityFX CAS on screen, generated frames included (Settings ›
