@@ -21,6 +21,7 @@ private:
 
 // Windows 11 may move background processes to efficiency cores (EcoQoS) — e.g. when
 // OBS has the focus. PassView opts out: latency must not depend on window focus.
+// Also asks for 1 ms timer precision (timed waits otherwise round up to 15.6 ms).
 void DisablePowerThrottling();
 
 void SetCurrentThreadName(const wchar_t* name);

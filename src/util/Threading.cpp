@@ -1,6 +1,7 @@
 #include "util/Threading.h"
 
 #include <avrt.h>
+#include <timeapi.h>
 
 #include "util/Log.h"
 #include "util/Strings.h"
@@ -37,6 +38,10 @@ void DisablePowerThrottling()
     if (!SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state))) {
         log::Warn("SetProcessInformation(PowerThrottling) a échoué, erreur {}", GetLastError());
     }
+    // Timed waits (an in-between waiting for RIFE, for instance) last what they say, not up to the
+    // next 15.6 ms tick of Windows' default timer: a 6 ms wait could otherwise take 15.6 ms and
+    // make the next captured frame wait, or be dropped.
+    if (timeBeginPeriod(1) != TIMERR_NOERROR) log::Warn("timeBeginPeriod(1) a échoué");
     if (!SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS)) {
         log::Warn("SetPriorityClass a échoué, erreur {}", GetLastError());
     }
