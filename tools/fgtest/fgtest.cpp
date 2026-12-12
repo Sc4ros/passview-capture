@@ -10,16 +10,12 @@
 //   fgtest pair <dir>      (interpolate dir\previous.ppm and dir\next.ppm into dir\generated.ppm,
 //                           PSNR against dir\truth.ppm when there is one)
 //   both: model=<dir> pad=<32|64|128> (another RIFE network) work=<width> (RIFE's largest work width)
-//   fgtest bench [work=<width>]   (RIFE's time per picture at the pace of a 30 images/s game)
-//   fgtest cadence   (detection of the game's pace, against simulated games)
 //   fgtest sharpen <in.ppm> <out.ppm> <0..1> [outW outH]   (PassView's "Netteté" draw, GPU time)
 
 #include <windows.h>
-#include <timeapi.h>
 #include <d3d11.h>
 #include <wincodec.h>
 #include <wrl/client.h>
-#pragma comment(lib, "winmm.lib")
 
 #include <algorithm>
 #include <cmath>
@@ -29,7 +25,6 @@
 
 #include "PSBlitSharp.h"
 #include "VSFullscreen.h"
-#include "render/Cadence.h"
 #include "render/FrameGen.h"
 #include "render/Sharpen.h"
 #include "render/RifeEngine.h"
@@ -328,114 +323,6 @@ int PairMain(const wchar_t* dirW)
     return 0;
 }
 
-// fgtest bench [work=<width>] : RIFE's time per picture at a 30 images/s game's pace (the GPU rests
-// between two pictures, as in real use, so its clocks are the real ones).
-int BenchMain()
-{
-    pv::RifeEngine rife;
-    if (!StartRife(rife)) return 1;
-    uint32_t w = 0, h = 0;
-    rife.WorkSize(1920, 1080, w, h);
-    const size_t n = size_t(rife.Padded(w)) * rife.Padded(h) * 3;
-    pv::RifeEngine::Job job;
-    job.width = w;
-    job.height = h;
-    job.a.resize(n);
-    job.b.resize(n);
-    for (size_t i = 0; i < n; ++i) {
-        job.a[i] = static_cast<uint16_t>(0x3000 + (i * 2654435761u >> 22)); // half floats, 0.1 .. 0.5
-        job.b[i] = static_cast<uint16_t>(0x3000 + ((i + 3) * 2654435761u >> 22));
-    }
-    std::vector<double> ms;
-    pv::RifeEngine::Job j;
-    pv::RifeEngine::Result r;
-    for (int i = 0; i < 180; ++i) {
-        const ULONGLONG t0 = GetTickCount64();
-        j = job;
-        j.id = i + 1;
-        LARGE_INTEGER f, a, b;
-        QueryPerformanceFrequency(&f);
-        QueryPerformanceCounter(&a);
-        rife.Submit(j);
-        if (!rife.Take(i + 1, r, 1000.0)) return 1;
-        QueryPerformanceCounter(&b);
-        if (i >= 30) {
-            ms.push_back(double(b.QuadPart - a.QuadPart) * 1000.0 / double(f.QuadPart));
-        }
-        const ULONGLONG spent = GetTickCount64() - t0;
-        if (spent < 33) Sleep(static_cast<DWORD>(33 - spent));
-    }
-    double sum = 0;
-    for (double v : ms) sum += v;
-    std::sort(ms.begin(), ms.end());
-    std::printf("RIFE %ux%d : moy %.1f ms, mediane %.1f, 95 %% sous %.1f, max %.1f\n", w, int(h), sum / ms.size(),
-        ms[ms.size() / 2], ms[ms.size() * 95 / 100], ms.back());
-    return 0;
-}
-
-// fgtest cadence: the detection of the game's pace (pv::Cadence) against simulated games, seen frame by
-// frame as a 60 Hz capture card sends them. No GPU. Returns 1 when one of them is not as expected.
-struct Game {
-    const char* name;
-    // The scene at captured frame f: which game picture it is, and how far the scene has moved (brightness levels).
-    void (*at)(int f, int& picture, double& moved);
-    double noise;      // difference between two copies (compressed pictures)
-    float minLimit;    // Cadence::SetMinLimit
-    int minStarts, maxStarts;
-    double minActive, maxActive; // share of the time generation must be on
-};
-
-int CadenceMain()
-{
-    using C = pv::Cadence;
-    constexpr int kFrames = 60 * 60; // a minute
-    static const Game games[] = {
-        {"30 i/s, mouvement rapide", [](int f, int& p, double& m) { p = f / 2; m = p * 40.0; }, 0, C::kMinLimitRaw, 1, 1, 0.99, 1},
-        {"30 i/s, mouvement lent", [](int f, int& p, double& m) { p = f / 2; m = p * 4.0; }, 0, C::kMinLimitRaw, 1, 1, 0.95, 1},
-        {"30 i/s, lent puis rapide (1 s)", [](int f, int& p, double& m) { p = f / 2; m = p * (f / 60 % 2 ? 30.0 : 4.0) + f / 60 * 1000; }, 0, C::kMinLimitRaw, 1, 1, 0.95, 1},
-        {"30 i/s, pauses de 3 s", [](int f, int& p, double& m) { const int s = f % 360; p = f / 360 * 90 + std::min(s, 180) / 2; m = p * 20.0; }, 0, C::kMinLimitRaw, 1, 1, 0.95, 1},
-        {"30 i/s, MJPEG bruite", [](int f, int& p, double& m) { p = f / 2; m = p * 25.0; }, 6, C::kMaxLimit, 1, 1, 0.95, 1},
-        {"30 i/s, une copie perdue sur 20", [](int f, int& p, double& m) { const int g = f + f / 19; p = g / 2; m = p * 25.0; }, 0, C::kMinLimitRaw, 1, 1, 0.95, 1},
-        {"30 i/s, rafales a 60 i/s (0,2 s)", [](int f, int& p, double& m) { const int b = f / 120 * 6 + std::clamp(f % 120 - 108, 0, 12) / 2; p = f / 2 + b; m = p * 25.0; }, 0, C::kMinLimitRaw, 1, 1, 0.95, 1},
-        {"24 i/s", [](int f, int& p, double& m) { p = f * 2 / 5; m = p * 30.0; }, 0, C::kMinLimitRaw, 1, 1, 0.95, 1},
-        {"20 i/s", [](int f, int& p, double& m) { p = f / 3; m = p * 30.0; }, 0, C::kMinLimitRaw, 1, 1, 0.95, 1},
-        {"40 i/s", [](int f, int& p, double& m) { p = f * 2 / 3; m = p * 30.0; }, 0, C::kMinLimitRaw, 0, 0, 0, 0},
-        {"45 i/s", [](int f, int& p, double& m) { p = f * 3 / 4; m = p * 30.0; }, 0, C::kMinLimitRaw, 0, 0, 0, 0},
-        {"60 i/s, mouvement rapide", [](int f, int& p, double& m) { p = f; m = p * 30.0; }, 0, C::kMinLimitRaw, 0, 0, 0, 0},
-        {"60 i/s, mouvement lent", [](int f, int& p, double& m) { p = f; m = p * 4.0; }, 0, C::kMinLimitRaw, 0, 0, 0, 0},
-        {"60 i/s, chutes a 30 i/s (0,15 s)", [](int f, int& p, double& m) { const int s = f % 90; p = f / 90 * 86 + (s < 81 ? s : 81 + (s - 81) / 2); m = p * 30.0; }, 0, C::kMinLimitRaw, 0, 10, 0, 0.15},
-        {"30 puis 60 i/s, 1 s chacun", [](int f, int& p, double& m) { const int s = f % 120; p = f / 120 * 90 + (s < 60 ? s / 2 : 30 + s - 60); m = p * 30.0; }, 0, C::kMinLimitRaw, 0, 15, 0, 1},
-        {"image fixe", [](int, int& p, double& m) { p = 0; m = 0; }, 0, C::kMinLimitRaw, 0, 0, 0, 0},
-        {"menu fixe, curseur qui clignote", [](int f, int& p, double& m) { p = f / 15; m = (p % 2) * 40.0; }, 0, C::kMinLimitRaw, 0, 0, 0, 0},
-    };
-    bool ok = true;
-    for (const Game& g : games) {
-        C cadence;
-        cadence.SetMinLimit(g.minLimit);
-        double stored = -1e9; // the newest picture
-        int picture = -1, starts = 0, active = 0, wrong = 0;
-        for (int f = 0; f < kFrames; ++f) {
-            int p = 0;
-            double m = 0;
-            g.at(f, p, m);
-            m += f % 2 ? g.noise : 0.0;
-            const float change = static_cast<float>(std::min(200.0, std::abs(m - stored)));
-            const bool copy = cadence.IsCopy(change);
-            if (f > 4 && copy != (p == picture)) ++wrong;
-            if (!copy) stored = m;
-            picture = p;
-            if (cadence.Add(copy, change) == C::Event::Started) ++starts;
-            active += cadence.Active();
-        }
-        const double share = double(active) / kFrames;
-        const bool good = starts >= g.minStarts && starts <= g.maxStarts && share >= g.minActive && share <= g.maxActive;
-        ok &= good;
-        std::printf("%-8s %-34s demarrages %3d, active %3.0f %% du temps, %d images mal reconnues\n", good ? "ok" : "ERREUR", g.name,
-            starts, share * 100.0, wrong);
-    }
-    return ok ? 0 : 1;
-}
-
 } // namespace
 
 // The renderer's sharpened draw (VSFullscreen + PSBlitSharp) of a picture into a target of any size.
@@ -552,11 +439,6 @@ int wmain(int argc, wchar_t** argv)
         else if (a.rfind("out=", 0) == 0) g_outName = a.substr(4);
     }
     if (argc >= 3 && !wcscmp(argv[1], L"pair")) return PairMain(argv[2]);
-    if (argc >= 2 && !wcscmp(argv[1], L"cadence")) return CadenceMain();
-    if (argc >= 2 && !wcscmp(argv[1], L"bench")) {
-        timeBeginPeriod(1);
-        return BenchMain();
-    }
     if (argc < 4) {
         std::printf("usage: fgtest <background.jpg> <cut.jpg> <out-dir> [w=1920 h=1080 speed=1 ...]\n");
         return 2;

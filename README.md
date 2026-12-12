@@ -147,11 +147,10 @@ elle, Affichage l'indique et les images passent telles quelles. Si une image cal
 
 - **Coût : ≈ 33 ms de latence en plus** (deux images à 60 Hz), parce qu'il faut avoir reçu l'image
   suivante pour calculer celle du milieu, et que le réseau a besoin de ≈ 10 à 15 ms par image sur une
-  carte graphique récente (≈ 12 ms sur une Radeon RX 9060 XT). C'est pour ça que l'option est désactivée par défaut.
+  carte graphique récente (≈ 14 ms sur une Radeon RX 9060 XT). C'est pour ça que l'option est désactivée par défaut.
 - **Elle ne s'enclenche que pour un jeu à 30 images/s** (ou moins : 20-25 images/s sont aussi
   adoucis), en un dixième de seconde environ. Jeu à 40, 45 ou 60 images/s, menus fluides, écran
-  fixe : rien n'est calculé ni retardé (le voyant passe en « veille » ; après 5 secondes sans
-  mouvement, pour ne pas couper à chaque pause dans le jeu). En veille, l'option coûte
+  fixe : rien n'est calculé ni retardé (le voyant passe en « veille »). En veille, l'option coûte
   environ 0,1 ms.
 - **Le son suit l'image** : pendant que des images sont calculées, le son de la carte est retardé
   d'autant (33 ms), et revient sans retard en veille. Le passage se fait en jouant le son 2 %
@@ -161,8 +160,8 @@ elle, Affichage l'indique et les images passent telles quelles. Si une image cal
   qui défile derrière.
 - **Précision du mouvement** (Affichage) : *Normale* (960 × 540) ou *Haute* (1088 × 612). En Haute,
   les petits objets et les mouvements fins sont plus justes, sans latence en plus, mais la carte
-  graphique travaille ≈ 30 % de plus (≈ 14 ms au lieu de 12 sur une RX 9060 XT). Si elle est
-  trop occupée, PassView passe en Normale une minute, puis réessaie la Haute tout seul.
+  graphique travaille ≈ 30 % de plus (≈ 17 ms au lieu de 14 sur une RX 9060 XT). Si elle ne suit
+  pas, PassView repasse en Normale tout seul.
 - Les changements de plan sont détectés : pas de mélange entre deux scènes.
 - Marche aussi avec les cartes qui envoient du MJPEG (images compressées).
 - Limites : autour des objets très rapides ou qui en cachent d'autres, de petits halos peuvent
@@ -286,17 +285,16 @@ Intel GPU): without one, Display says so and frames go through unchanged. A midd
 not ready in time is replaced by the real one (never a wait).
 
 - **Cost: ≈ 33 ms of extra latency** (two frames at 60 Hz), because the next picture is needed to
-  compute the middle one and the network needs ≈ 10-15 ms per frame on a recent GPU (≈ 12 ms on a Radeon RX 9060 XT). That is why it is
+  compute the middle one and the network needs ≈ 10-15 ms per frame on a recent GPU (≈ 14 ms on a Radeon RX 9060 XT). That is why it is
   off by default.
 - **It only engages for 30 fps games** (or lower: 20-25 fps get smoothed too), within about a tenth
-  of a second. 40, 45 or 60 fps games, still screens (after 5 seconds without motion): nothing is computed or
-  delayed. While idle the
+  of a second. 40, 45 or 60 fps games, still screens: nothing is computed or delayed. While idle the
   option costs about 0.1 ms. Scene cuts are detected. Works with MJPEG cards too.
 - **Text and HUD stay sharp**: fixed elements drawn over the game (score, ammo, subtitles, names)
   are recognised after 2-3 pictures and no longer move with the scene scrolling behind them.
 - **Motion precision** (Display): *Normale* (960 × 540) or *Haute* (1088 × 612). Haute gets small
-  objects and fine motion more right, with no extra latency, but the GPU works ≈ 30% more (≈ 14 ms
-  instead of 12 on an RX 9060 XT). If it is too busy, PassView uses Normale for a minute, then tries Haute again by itself.
+  objects and fine motion more right, with no extra latency, but the GPU works ≈ 30% more (≈ 17 ms
+  instead of 14 on an RX 9060 XT). If it cannot keep up, PassView goes back to Normale by itself.
 - **Sound follows the picture**: while pictures are computed, the card's sound is delayed by the same
   33 ms, and undelayed again in standby. The change is eased in (the sound plays 2% slower or
   faster for 1-2 s): no gap, no skip.
@@ -361,8 +359,7 @@ longer). The RIFE model (`third_party/rife`, about 10 MB) is embedded in `PassVi
 `tools/fgtest` checks frame generation offline on a synthetic 30 fps scene (moving background,
 moving object, static HUD and text, scene cut) and prints the quality (PSNR) against the true middle
 picture: `fgtest <background.jpg> <cut.jpg> <output folder> [w=1920 h=1080 speed=1 savek=N]`;
-`fgtest pair <folder>` interpolates `previous.ppm` and `next.ppm` from a folder. `fgtest bench` times
-RIFE, `fgtest cadence` checks the detection of the game's frame rate against simulated games.
+`fgtest pair <folder>` interpolates `previous.ppm` and `next.ppm` from a folder.
 `PassView --test-source 2` replaces the card with a synthetic one sending a 30 fps game at 60 Hz
 (`1` = 60 fps, `2,3` = 24 fps, `fixe` = still, segments separated by `/`; `--test-mjpeg`,
 `--test-mjpeg-noisy`), to test the whole app, virtual camera included, without a console.

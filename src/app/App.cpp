@@ -454,7 +454,6 @@ void App::ApplyUiActions(const ui::UiActions& a)
     if (a.frameGenToggled) SetFrameGen(settings_.frameGen);
     if (a.precisionChanged) {
         precisionFallback_ = false; // the user asks again: Haute gets another chance
-        precisionRetryMs_ = 0;
         ApplyPrecision();
     }
     if (a.audioChanged) audio_.Configure(MakeAudioConfig(pipeline_.Status()));
@@ -515,10 +514,7 @@ constexpr uint32_t kNormalWidth = 960;  // RIFE's work width: 960x540 for a 1080
 constexpr uint32_t kHighWidth = 1088;   // 1088x612: ~1.3x the pixels; 1280 measured too slow (21 ms)
 constexpr uint64_t kWatchSkip = 30;     // pairs ignored after a change (the first runs at a new size are slower)
 constexpr uint64_t kWatchPairs = 150;   // watch window: 5 s of a 30 images/s game
-constexpr uint64_t kWatchMaxLate = 15;  // more late in-betweens than this in a window (> 10 %): back to Normale...
-constexpr double kRetryFirstMs = 60000.0;  // ...for a minute, then Haute is tried again...
-constexpr double kRetryMaxMs = 600000.0;   // ...and twice as long each time it fails again
-constexpr int kGoodWindows = 4;            // this many good windows in a row (20 s): the GPU does keep up
+constexpr uint64_t kWatchMaxLate = 8;   // more late in-betweens than this in a window (> 5 %): back to Normale
 } // namespace
 
 void App::ApplyPrecision()
@@ -533,14 +529,7 @@ void App::ApplyPrecision()
 
 void App::WatchPrecision()
 {
-    if (!settings_.frameGenHighPrecision) return;
-    if (precisionFallback_) {
-        // Something else was using the GPU (a game, a recording starting): it may be over.
-        if (time::Now() < precisionRetryQpc_) return;
-        precisionFallback_ = false;
-        ApplyPrecision();
-        return;
-    }
+    if (!settings_.frameGenHighPrecision || precisionFallback_) return;
     const uint64_t late = frameGen_.RifeLate();
     const uint64_t pairs = frameGen_.RifeFrames() + late;
     if (pairs < precisionFrom_) return; // still skipping the first pairs after a change
@@ -549,34 +538,15 @@ void App::WatchPrecision()
     if (lateInWindow > kWatchMaxLate) {
         log::Warn("Images générées: {} images calculées en retard sur {} en précision haute", lateInWindow,
             pairs - precisionFrom_);
-        const bool first = precisionRetryMs_ == 0;
-        precisionRetryMs_ = first ? kRetryFirstMs : std::min(precisionRetryMs_ * 2.0, kRetryMaxMs);
-        precisionRetryQpc_ = time::Now() + time::FromMs(precisionRetryMs_);
-        precisionGoodWindows_ = 0;
         precisionFallback_ = true;
         ApplyPrecision();
-        if (first)
-            ui_.ShowToast("Carte graphique très occupée : précision Normale, la Haute reviendra toute seule", ICON_FILM, 4.0f);
+        ui_.ShowToast("Précision du mouvement : retour en Normale (la carte graphique ne suit pas en Haute)", ICON_FILM, 4.0f);
         return;
     }
     if (pairs - precisionFrom_ >= kWatchPairs) { // a good window: watch the next one
         precisionFrom_ = pairs;
         precisionLateFrom_ = late + 1;
-        if (++precisionGoodWindows_ >= kGoodWindows) precisionRetryMs_ = 0;
     }
-}
-
-void App::LogFrameGen()
-{
-    const int64_t now = time::Now();
-    FrameGenLog l{now, frameGen_.Generated(), frameGen_.RifeLate(), frameGen_.Starts(), pipeline_.DroppedFrames()};
-    if (frameGenLog_.qpc && time::ToMs(now - frameGenLog_.qpc) < 60000.0) return;
-    if (frameGenLog_.qpc && l.frames != frameGenLog_.frames)
-        log::Info("Images générées: {} en une minute, {} en retard, {} démarrage(s), {} image(s) de la carte perdue(s), RIFE {:.1f} ms en {}",
-            l.frames - frameGenLog_.frames, l.late - frameGenLog_.late, l.starts - frameGenLog_.starts,
-            l.dropped - frameGenLog_.dropped, rife_.AverageMs(),
-            settings_.frameGenHighPrecision && !precisionFallback_ ? "Haute" : "Normale");
-    frameGenLog_ = l;
 }
 
 void App::ApplyVolume()
@@ -682,13 +652,11 @@ void App::Tick(bool force)
     // Frame generation: picks what goes on screen (real picture, held picture or computed one).
     bool countFrame = newFrame && submitted;
     if (settings_.frameGen && newFrame && submitted) {
-        frameGen_.SetCompressedSource(status.mode.format == PixelFormat::MJPEG);
         const FrameGen::Output fg = frameGen_.Process(renderer_.FrameTexture(), renderer_.FrameSrv(), renderer_.FrameWidth(),
             renderer_.FrameHeight(), renderer_.Signature(), ft);
         displaySrv_ = fg.srv;
         countFrame = fg.showsReal;
         WatchPrecision();
-        LogFrameGen();
         if (fg.showsReal) {
             const float gpu = ft.gpuMs;
             ft = fg.timing; // stats follow the real picture reaching the screen now
@@ -848,9 +816,9 @@ void App::LogSummary()
     log::Info("Carte -> arrivée   : {}  (horodatage de la carte, transfert USB inclus)", fmt(stats_.DeviceToArrival(n)));
     log::Info("Intervalle         : {}", fmt(stats_.PresentInterval(n)));
     if (settings_.frameGen)
-        log::Info("Images générées    : {} | démarrages: {} | dont RIFE: {} | RIFE en retard (image réelle montrée): {} | RIFE: {:.1f} ms par image | précision {} | écart entre copies: {:.2f}",
-            frameGen_.Generated(), frameGen_.Starts(), frameGen_.RifeFrames(), frameGen_.RifeLate(), rife_.AverageMs(),
-            !settings_.frameGenHighPrecision ? "normale" : precisionFallback_ ? "haute -> normale" : "haute", frameGen_.CopyChangeMax());
+        log::Info("Images générées    : {} | dont RIFE: {} | RIFE en retard (image réelle montrée): {} | RIFE: {:.1f} ms par image | précision {}",
+            frameGen_.Generated(), frameGen_.RifeFrames(), frameGen_.RifeLate(), rife_.AverageMs(),
+            !settings_.frameGenHighPrecision ? "normale" : precisionFallback_ ? "haute -> normale" : "haute");
 }
 
 } // namespace pv

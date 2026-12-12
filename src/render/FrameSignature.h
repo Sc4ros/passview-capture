@@ -23,9 +23,8 @@ struct FrameSignature {
 void ComputeSignature(const uint8_t* luma, int64_t pitch, uint32_t pixelStride, uint32_t width, uint32_t height,
     FrameSignature& out);
 
-// How much the picture changed between two signatures, in brightness levels (0 = same picture): the
-// second largest change of a block's mean (the largest alone may be a stray block).
-// Returns a huge value when the two signatures are not comparable.
-float PictureChange(const FrameSignature& a, const FrameSignature& b);
+// Number of blocks whose mean luma changed by more than `tolerance` levels. 0 = same picture.
+// Returns UINT32_MAX when the two signatures are not comparable.
+uint32_t ChangedBlocks(const FrameSignature& a, const FrameSignature& b, int tolerance);
 
 } // namespace pv

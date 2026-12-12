@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(PassView
-    VERSION 1.3.2
+    VERSION 1.3.1
     DESCRIPTION "Zero-latency capture card viewer & virtual camera for Windows"
     HOMEPAGE_URL "https://github.com/Sc4ros/passview-capture"
     LANGUAGES CXX)
@@ -115,8 +115,6 @@ add_executable(PassView WIN32
     src/pipeline/VideoPipeline.h
     src/render/FrameGen.cpp
     src/render/FrameGen.h
-    src/render/Cadence.cpp
-    src/render/Cadence.h
     src/render/FrameSignature.cpp
     src/render/FrameSignature.h
     src/render/Rife.hlsl
@@ -209,7 +207,7 @@ if(PASSVIEW_BUILD_TOOLS)
     target_link_libraries(camtest PRIVATE softcam_baseclasses)
 
     # Offline check of frame generation (synthetic 30 fps game, PSNR against the true picture).
-    add_executable(fgtest tools/fgtest/fgtest.cpp src/render/Cadence.cpp src/render/FrameGen.cpp src/render/FrameSignature.cpp
+    add_executable(fgtest tools/fgtest/fgtest.cpp src/render/FrameGen.cpp src/render/FrameSignature.cpp
         src/render/RifeModel.rc src/util/HResult.cpp src/util/Log.cpp src/util/Threading.cpp
         ${PASSVIEW_RIFE_SHADER_HEADERS} ${PASSVIEW_SHADER_HEADERS})
     target_include_directories(fgtest PRIVATE src "${PASSVIEW_SHADER_DIR}")

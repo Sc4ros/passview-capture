@@ -8,9 +8,7 @@
 #include <vector>
 
 #include "pipeline/LatencyStats.h"
-#include "render/Cadence.h"
 #include "render/FrameSignature.h"
-#include "render/RifeEngine.h"
 
 namespace pv {
 
@@ -29,6 +27,8 @@ namespace pv {
 // nothing is added. Until RIFE is ready (or if it cannot run), pictures go straight through too.
 // If RIFE is late for one picture, the real picture B is shown instead of A|B (no in-between
 // for that picture, never a wait).
+class RifeEngine;
+
 class FrameGen {
 public:
     struct Output {
@@ -58,7 +58,7 @@ public:
     void AfterPresent();
 
     // A 30 images/s game was detected and RIFE is ready: pictures are held back and in-betweens shown.
-    bool Active() const { return cadence_.Active() && generating_; }
+    bool Active() const { return active_ && generating_; }
     uint64_t Generated() const { return generated_; }
 
     // The engine computing the in-between pictures. It belongs to the caller and must outlive this
@@ -69,20 +69,13 @@ public:
 
     // Tuning knobs (exposed for the offline test tool).
     struct Tuning {
+        int dupTolerance = 10;       // a block mean changing by more than this many levels...
+        uint32_t dupMaxBlocks = 1;   // ...in more than this many blocks makes a new picture
         // How long the in-between may wait for RIFE when it is due. RIFE started a whole capture
-        // frame (~17 ms) earlier, so it is normally done. A picture shown a little late (the next real
-        // one is still not delayed) is far better than no picture: that would be a hitch. Never
-        // past rifeWaitShare of the capture frame, to be back before the next one. Past this, the
-        // real picture is shown.
-        float rifeWaitMs = 10.0f;
-        float rifeWaitShare = 0.75f;
+        // frame (~17 ms) earlier, so it is normally done; past this, the real picture is shown.
+        float rifeWaitMs = 6.0f;
     };
     Tuning& TuningParams() { return tuning_; }
-
-    // The card sends compressed pictures: two copies of a picture may differ a little (see Cadence).
-    void SetCompressedSource(bool compressed) { cadence_.SetMinLimit(compressed ? Cadence::kMaxLimit : Cadence::kMinLimitRaw); }
-    float CopyChangeMax() const { return copyChangeMax_; } // how much copies differ, at most (since the last switch)
-    uint64_t Starts() const { return starts_; } // how many times generation switched on
 
     // For the test tool: the RIFE in-between of two frames (waits for the engine). Null on failure.
     ID3D11ShaderResourceView* InterpolateRifeForTest(ID3D11Texture2D* a, ID3D11Texture2D* b, uint32_t width, uint32_t height);
@@ -140,8 +133,6 @@ private:
     bool midShown_ = false;               // the in-between of (prev_, pending_) was shown (or skipped)
     uint64_t jobId_ = 0;                  // RIFE job of the pending pair
     uint64_t nextJobId_ = 1;
-    RifeEngine::Job rifeJob_;             // kept only for their memory, reused from one pair to the next
-    RifeEngine::Result rifeResult_;
     uint64_t rifeFrames_ = 0, rifeLate_ = 0;
 
     struct DeferredStore {
@@ -155,10 +146,9 @@ private:
 
     int prev_ = -1;    // last real picture on screen
     int pending_ = -1; // newest real picture, not shown yet
-    Cadence cadence_;  // spots the copies, decides when to generate
-    uint64_t starts_ = 0;
-    // Copies and new pictures since generation last switched (for the log): how much they changed.
-    float copyChangeMax_ = 0, newChangeMin_ = 1e6f;
+    uint32_t dupHistory_ = 0; // 1 bit per frame, newest in bit 0
+    uint64_t seen_ = 0;       // frames since Reset()
+    bool active_ = false;
     uint64_t generated_ = 0;
     Tuning tuning_;
 };

@@ -54,11 +54,9 @@ public:
     float AverageMs() const { return averageMs_.load(); }
 
     // Queues a job. A queued job that has not started yet is replaced (it is no longer needed).
-    // `job` gets an old job back, whose memory the next one can reuse.
-    void Submit(Job& job);
+    void Submit(Job job);
     // Takes the result for this job id, waiting at most maxWaitMs for it. False when it is not there in
-    // time (the caller then shows the real picture instead of this in-between). What `out` held before
-    // is given back to the engine, which reuses its memory.
+    // time (the caller then shows the real picture instead of this in-between).
     bool Take(uint64_t id, Result& out, double maxWaitMs);
 
     // Tools only, before Start(): loads <dir>\flownet.param and flownet.bin instead of the network
