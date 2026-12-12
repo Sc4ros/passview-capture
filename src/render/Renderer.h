@@ -37,7 +37,7 @@ public:
     std::string AdapterName() const { return adapterName_; }
 
     // Blocks until DXGI can accept a new frame without queuing (normally returns at once).
-    void WaitForFrameSlot(DWORD timeoutMs);
+    bool WaitForFrameSlot(DWORD timeoutMs); // true once DXGI has a free slot, false on timeout
 
     HRESULT Resize(uint32_t width, uint32_t height);
 

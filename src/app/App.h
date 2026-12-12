@@ -49,6 +49,8 @@ private:
     // back to Normale for the session when Haute makes RIFE late too often.
     void ApplyPrecision();
     void WatchPrecision();
+    void NoteVsyncWait(double waitedMs, double frameMs, bool keepOne);
+    bool CatchUpDue() const { return queuedStreak_ >= catchUpAfter_; }
     // Virtual camera registration runs in a helper process, on a worker thread.
     void StartCameraJob(bool install, bool machine, bool silent);
     void PollCameraJob();
@@ -85,6 +87,12 @@ private:
     uint64_t precisionFrom_ = 0;            // RIFE pairs (made + late) when the current watch window began
     uint64_t precisionLateFrom_ = 0;        // ...and the late ones among them
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> displaySrv_; // picture on screen (frame generation)
+    // VSync: frames that keep waiting for the screen have pictures queued ahead of them. One frame is
+    // then not presented: the queue empties and the next ones reach the screen a refresh sooner.
+    int queuedStreak_ = 0;      // new frames in a row that waited (see NoteVsyncWait)
+    int catchUpAfter_ = 30;     // ...needed before one is skipped (doubles when a skip did not help)
+    bool catchUpCheck_ = false; // a frame was just skipped: did it help?
+    uint64_t catchUps_ = 0;
 
     CameraOutput camera_;
     CameraInstallInfo cameraInstall_;

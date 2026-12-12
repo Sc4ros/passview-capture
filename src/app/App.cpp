@@ -36,6 +36,11 @@ constexpr double kSaveDelayMs = 500.0;
 // The screen is kept on this long after the video stops, so a console restart or a resolution
 // change does not turn it off.
 constexpr double kKeepAwakeGraceMs = 60000.0;
+// VSync catch-up (App::NoteVsyncWait): after kCatchUpStreak frames in a row (half a second) that
+// waited for the screen long enough, one frame is not presented (App::Tick).
+constexpr double kQueuedMs = 6.0; // shorter waits are left alone (the next frames would miss their refresh)
+constexpr int kCatchUpStreak = 30;
+constexpr int kCatchUpMaxStreak = 960; // when skipping did not help: doubled each time, up to ~16 s
 
 std::mutex g_saveMutex;
 
@@ -549,6 +554,27 @@ void App::WatchPrecision()
     }
 }
 
+void App::NoteVsyncWait(double waitedMs, double frameMs, bool keepOne)
+{
+    // waitedMs: from the frame's arrival until the screen could take it. Up to one frame time, one
+    // picture is queued ahead of it (the one about to go on screen); beyond that, more. Skipping a
+    // frame removes one. With generated pictures one stays queued on purpose (RIFE then gets a whole
+    // refresh): only more than that is removed.
+    const bool waited = waitedMs > kQueuedMs + (keepOne ? frameMs : 0.0);
+    if (catchUpCheck_) {
+        catchUpCheck_ = false;
+        // Still waiting right after a skip: the screen's queue was not the (only) cause, so the
+        // next skip needs a longer streak.
+        if (waited) catchUpAfter_ = std::min(catchUpAfter_ * 2, kCatchUpMaxStreak);
+    }
+    if (waited) {
+        ++queuedStreak_;
+    } else {
+        queuedStreak_ = 0;
+        catchUpAfter_ = kCatchUpStreak;
+    }
+}
+
 void App::ApplyVolume()
 {
     audio_.SetVolume(settings_.volume, settings_.muted);
@@ -619,13 +645,32 @@ void App::Tick(bool force)
     const int64_t now = time::Now();
     const double sinceRender = time::ToMs(now - lastRenderQpc_);
     if (!newFrame && !force && !resizePending_) {
-        // No new picture: nothing to present, unless the user is interacting with the UI.
-        if (streaming && sinceRender < (ui_.IsInteractive() ? kIdleRedrawMs - 1.0 : kStallRedrawMs)) return;
+        // No new picture: nothing to present, unless the user is interacting with the UI. While the
+        // video flows the UI is redrawn with each frame; in between only once a frame is overdue: with
+        // VSync, an extra present takes the screen's next refresh from the next frame, which then
+        // reaches the screen a refresh later (and so do all the following ones).
+        const double fps = status.mode.Fps();
+        const double uiRedrawMs = std::max(kIdleRedrawMs - 1.0, fps > 1.0 ? 1500.0 / fps : 0.0);
+        if (streaming && sinceRender < (ui_.IsInteractive() ? uiRedrawMs : kStallRedrawMs)) return;
         if (!streaming && sinceRender < kIdleRedrawMs - 1.0) return;
     }
 
-    // 2. Make sure DXGI has a free slot (returns immediately unless VSync is on).
-    renderer_.WaitForFrameSlot(100);
+    // 2. Make sure DXGI has a free slot. VSync off: returns at once. VSync on: it waits for the
+    //    screen; with generated pictures that wait comes later (step 4), once RIFE has the new
+    //    picture (but before resizing the window's buffers, as always).
+    //    VSync catch-up (see NoteVsyncWait): when frames keep waiting for the screen, this one is
+    //    not presented if the screen is still busy, so that the next ones no longer wait.
+    bool slotReady = false;
+    bool skipPresent = false;
+    int64_t slotQpc = 0;
+    if (!settings_.vsync) queuedStreak_ = 0;
+    if (!settings_.vsync || !settings_.frameGen || resizePending_) {
+        const bool tryCatchUp = settings_.vsync && newFrame && !resizePending_ && CatchUpDue();
+        if (tryCatchUp && !renderer_.WaitForFrameSlot(0)) skipPresent = true;
+        else if (!tryCatchUp) renderer_.WaitForFrameSlot(100);
+        slotQpc = time::Now();
+        slotReady = true;
+    }
 
     if (resizePending_) {
         UINT w = 0, h = 0;
@@ -638,11 +683,13 @@ void App::Tick(bool force)
     renderer_.SetColorRange(settings_.colorRange);
     FrameTiming ft;
     bool submitted = false;
+    int64_t frameReady = 0; // this frame's arrival (decoded, for MJPEG)
     if (newFrame) {
         ft.seq = raw ? raw->seq : yuv->seq;
         ft.tArrival = raw ? raw->tArrival : yuv->tArrival;
         ft.tDevice = raw ? raw->tDevice : yuv->tDevice;
         ft.tDecoded = yuv ? yuv->tDecoded : 0;
+        frameReady = std::max(ft.tArrival, ft.tDecoded);
         renderer_.BeginGpuTimer(ft.seq);
         submitted = raw ? renderer_.SubmitRaw(*raw) : renderer_.SubmitYuv(*yuv);
         raw.reset(); // hand the buffer back to Media Foundation right away
@@ -651,9 +698,8 @@ void App::Tick(bool force)
     }
     // Frame generation: picks what goes on screen (real picture, held picture or computed one).
     bool countFrame = newFrame && submitted;
-    if (settings_.frameGen && newFrame && submitted) {
-        const FrameGen::Output fg = frameGen_.Process(renderer_.FrameTexture(), renderer_.FrameSrv(), renderer_.FrameWidth(),
-            renderer_.FrameHeight(), renderer_.Signature(), ft);
+    bool inBetweenDue = false;
+    auto useFrameGen = [&](const FrameGen::Output& fg) {
         displaySrv_ = fg.srv;
         countFrame = fg.showsReal;
         WatchPrecision();
@@ -662,6 +708,13 @@ void App::Tick(bool force)
             ft = fg.timing; // stats follow the real picture reaching the screen now
             ft.gpuMs = gpu;
         }
+    };
+    if (settings_.frameGen && newFrame && submitted) {
+        frameGen_.SetPacedByDisplay(!slotReady);
+        const FrameGen::Output fg = frameGen_.Process(renderer_.FrameTexture(), renderer_.FrameSrv(), renderer_.FrameWidth(),
+            renderer_.FrameHeight(), renderer_.Signature(), ft);
+        inBetweenDue = fg.inBetweenDue;
+        if (!inBetweenDue) useFrameGen(fg);
     }
     // The sound waits for the picture while generated frames hold it back (two capture frames).
     // Nothing otherwise.
@@ -677,6 +730,58 @@ void App::Tick(bool force)
     }
 
     // 4. Draw video, then the UI on top (nothing at all when the controls are hidden).
+    if (!slotReady) {
+        // VSync on, generated pictures. While the screen is awaited, RIFE starts as soon as its
+        // input is back from the GPU; the picture shown now never waits for that input (if the
+        // screen is ready first, RIFE starts after Present, as without VSync).
+        const bool slotWasFree = renderer_.WaitForFrameSlot(0);
+        slotReady = slotWasFree;
+        if (!slotWasFree && newFrame && submitted && !inBetweenDue && CatchUpDue()) {
+            skipPresent = true; // VSync catch-up, as in step 2 (an in-between due is never skipped)
+        } else {
+            const int64_t giveUp = time::Now() + time::FromMs(100);
+            while (!slotReady) {
+                if (frameGen_.TryFlush()) break;
+                if (time::Now() >= giveUp) break;
+                slotReady = renderer_.WaitForFrameSlot(1);
+            }
+            if (!slotReady) renderer_.WaitForFrameSlot(100);
+        }
+        slotQpc = time::Now();
+        // An in-between due now: when that wait ended at a refresh (the previous picture just went
+        // on screen), this one goes on screen at the next refresh whether it is presented now or a
+        // few ms later, so RIFE gets that time for free.
+        if (inBetweenDue) {
+            const FrameGen::Tuning& t = frameGen_.TuningParams();
+            useFrameGen(frameGen_.FinishInBetween(renderer_.FrameSrv(), ft, slotWasFree ? t.rifeWaitMs : t.rifeWaitVsyncMs));
+        }
+    }
+    // The camera gets the real frame, or (option) exactly what the screen shows: the pack shader
+    // reads it right away (after Present), before the next frame can overwrite it.
+    auto submitCamera = [&] {
+        if (!newFrame || !submitted) return;
+        ID3D11ShaderResourceView* camSrc = renderer_.FrameSrv();
+        if (settings_.frameGen && settings_.virtualCamFrameGen && displaySrv_) camSrc = displaySrv_.Get();
+        camera_.Submit(camSrc, renderer_.FrameWidth(), renderer_.FrameHeight());
+    };
+    if (skipPresent) {
+        // VSync catch-up: nothing is presented this time, so the picture queued for the screen goes
+        // out and the next frame is presented as soon as it arrives.
+        renderer_.EndFrame(); // closes the GPU timer of the upload
+        queuedStreak_ = 0;
+        catchUpCheck_ = true;
+        if (++catchUps_ <= 5 || catchUps_ % 50 == 0)
+            log::Info("VSync : une image non affichée pour vider la file d'attente de l'écran ({} fois)", catchUps_);
+        frameGen_.AfterPresent();
+        submitCamera();
+        return;
+    }
+    if (settings_.vsync && newFrame && submitted && slotQpc) {
+        const double fps = status.mode.Fps();
+        NoteVsyncWait(time::ToMs(slotQpc - frameReady), fps > 1.0 ? 1000.0 / fps : 1000.0 / 60.0,
+            settings_.frameGen && frameGen_.Active());
+    }
+
     ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
@@ -760,13 +865,7 @@ void App::Tick(bool force)
     // First the frame generation's own copy of the new picture (and RIFE's start), before the next
     // frame can overwrite it.
     frameGen_.AfterPresent();
-    if (newFrame && submitted) {
-        // The camera gets the real frame, or (option) exactly what the screen shows: the pack shader
-        // reads it right here, before the next frame can overwrite it.
-        ID3D11ShaderResourceView* camSrc = renderer_.FrameSrv();
-        if (settings_.frameGen && settings_.virtualCamFrameGen && displaySrv_) camSrc = displaySrv_.Get();
-        camera_.Submit(camSrc, renderer_.FrameWidth(), renderer_.FrameHeight());
-    }
+    submitCamera();
     ApplyUiActions(actions);
     UpdateCursor();
 
@@ -820,8 +919,9 @@ void App::LogSummary()
     log::Info("Carte -> arrivée   : {}  (horodatage de la carte, transfert USB inclus)", fmt(stats_.DeviceToArrival(n)));
     log::Info("Intervalle         : {}", fmt(stats_.PresentInterval(n)));
     log::Info("Arrivée -> écran   : {}  (statistiques DXGI)", fmt(display_.ArrivalToScreen()));
-    log::Info("Écran              : {} images suivies | {} rafraîchissement(s) répété(s) | {} image(s) jamais montrée(s) en entier",
-        display_.Pictures(), display_.Repeats(), display_.Skipped());
+    log::Info("Écran              : {} images suivies | {} rafraîchissement(s) répété(s) | {} image(s) jamais montrée(s) en entier"
+              " | VSync : {} image(s) non affichée(s) pour vider la file d'attente",
+        display_.Pictures(), display_.Repeats(), display_.Skipped(), catchUps_);
     if (settings_.frameGen)
         log::Info("Images générées    : {} | dont RIFE: {} | RIFE en retard (image réelle montrée): {} | RIFE: {:.1f} ms par image | précision {}",
             frameGen_.Generated(), frameGen_.RifeFrames(), frameGen_.RifeLate(), rife_.AverageMs(),

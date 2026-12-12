@@ -37,6 +37,7 @@ public:
         bool generated = false;                  // srv is a computed picture
         bool showsReal = false;                  // a real picture reaches the screen now...
         FrameTiming timing;                      // ...and this is its timing (for the F3 stats)
+        bool inBetweenDue = false;               // paced by the screen: the rest comes from FinishInBetween()
     };
 
     FrameGen() = default;
@@ -57,6 +58,18 @@ public:
     // must then be called after every Process(), before `frame` receives the next picture.
     void SetDeferredStore(bool on) { deferStore_ = on; }
     void AfterPresent();
+    // VSync on, with Process() called before waiting for the screen. The new picture's copy and its
+    // small version for RIFE are then queued on the GPU in Process(), and TryFlush(), called while
+    // the screen is awaited, starts RIFE as soon as they are done. And when an in-between is due,
+    // Process() does not wait for RIFE: it sets Output::inBetweenDue, and once the screen is ready
+    // FinishInBetween() waits for RIFE and says what to show instead.
+    void SetPacedByDisplay(bool on) { pacedByDisplay_ = on; }
+    // `frameSrv` and `timing`: as given to Process(). RIFE may take waitMs more.
+    Output FinishInBetween(ID3D11ShaderResourceView* frameSrv, const FrameTiming& timing, double waitMs);
+    // Starts RIFE now if its input is back from the GPU, without ever waiting for the GPU. Returns
+    // false while that input is still on its way (call again a little later; AfterPresent() then
+    // does the rest anyway), true when nothing is left that could start sooner.
+    bool TryFlush();
 
     // A 30 images/s game was detected and RIFE is ready: pictures are held back and in-betweens shown.
     bool Active() const { return active_ && generating_; }
@@ -78,6 +91,11 @@ public:
         // How long the in-between may wait for RIFE when it is due. RIFE started a whole capture
         // frame (~17 ms) earlier, so it is normally done; past this, the real picture is shown.
         float rifeWaitMs = 6.0f;
+        // VSync on, when the wait for the screen ended at a refresh (the previous picture just went
+        // on screen): this picture is shown at the next refresh whenever it is presented before it,
+        // so RIFE may take this long without delaying anything. (When the screen was ready at once,
+        // rifeWaitMs as above.)
+        float rifeWaitVsyncMs = 11.0f;
     };
     Tuning& TuningParams() { return tuning_; }
 
@@ -101,7 +119,9 @@ private:
     void QueueRife(int a, int b);         // StartRife, once b is stored
     void Unbind();
     bool EnsureRifeSize();
-    bool Shrink(Slot& s);                 // fills s.low (GPU downscale + readback)
+    bool Shrink(Slot& s) { return QueueShrink(s) && ReadShrunk(s, true) > 0; } // fills s.low
+    bool QueueShrink(Slot& s);            // GPU downscale of s into lowStaging_
+    int ReadShrunk(Slot& s, bool wait);   // lowStaging_ -> s.low: 1 done, 0 failed, -1 not ready yet
     void StartRife(int a, int b);         // queues the in-between of slots a and b on the RIFE thread
     bool FinishRife(const Slot& a, const Slot& b, double waitMs); // waits for RIFE, then draws into outSrv_
     void SetRifeParams();
@@ -144,9 +164,11 @@ private:
         int slot = -1;                    // slot waiting for its picture (-1 = none)
         ID3D11Texture2D* frame = nullptr; // the renderer's texture holding it until the next frame
         bool shrink = false;
+        bool queued = false;              // copy and downscale already queued: only the readback is left
         int rifeFrom = -1;                // RIFE in-between (rifeFrom, slot) to start once stored
     };
     bool deferStore_ = false;
+    bool pacedByDisplay_ = false;
     DeferredStore deferred_;
 
     int prev_ = -1;    // last real picture on screen

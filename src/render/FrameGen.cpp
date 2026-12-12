@@ -204,8 +204,19 @@ void FrameGen::StoreFrame(int slot, ID3D11Texture2D* frame, const FrameSignature
     s.signature = sig;
     s.timing = timing;
     s.low.clear();
+    if (deferStore_ && shrink && pacedByDisplay_) {
+        // Queued now, ahead of the picture drawn on screen: RIFE's input is then back from the GPU
+        // while the screen is awaited (TryFlush). If the downscale cannot run, no RIFE job starts
+        // and the real picture is shown instead of the in-between, as below.
+        context_->CopyResource(s.color.Get(), frame);
+        if (QueueShrink(s)) {
+            deferred_ = {slot, nullptr, true, true, -1};
+            context_->Flush(); // sent to the GPU now: D3D11 would otherwise keep it until Present
+        }
+        return;
+    }
     if (deferStore_) {
-        deferred_ = {slot, frame, shrink, -1};
+        deferred_ = {slot, frame, shrink, false, -1};
         return;
     }
     CopyPicture(slot, frame, shrink);
@@ -222,8 +233,18 @@ void FrameGen::FlushStore()
 {
     if (deferred_.slot < 0) return;
     const DeferredStore d = std::exchange(deferred_, DeferredStore{});
-    CopyPicture(d.slot, d.frame, d.shrink);
+    if (d.queued) ReadShrunk(slots_[d.slot], true);
+    else CopyPicture(d.slot, d.frame, d.shrink);
     if (d.rifeFrom >= 0) StartRife(d.rifeFrom, d.slot);
+}
+
+bool FrameGen::TryFlush()
+{
+    if (deferred_.slot < 0 || !deferred_.queued) return true;
+    if (ReadShrunk(slots_[deferred_.slot], false) < 0) return false; // still on the GPU
+    const DeferredStore d = std::exchange(deferred_, DeferredStore{});
+    if (d.rifeFrom >= 0) StartRife(d.rifeFrom, d.slot); // (no job if the readback failed)
+    return true;
 }
 
 void FrameGen::AfterPresent() { FlushStore(); }
@@ -303,7 +324,7 @@ void FrameGen::SetRifeParams()
     context_->CSSetSamplers(0, 1, &smp);
 }
 
-bool FrameGen::Shrink(Slot& s)
+bool FrameGen::QueueShrink(Slot& s)
 {
     if (!lowW_) return false;
     context_->CSSetShader(csRifeDown_.Get(), nullptr, 0);
@@ -317,15 +338,24 @@ bool FrameGen::Shrink(Slot& s)
     Unbind();
     context_->CSSetShader(nullptr, nullptr, 0);
     context_->CopyResource(lowStaging_.Get(), lowTex_.Get());
-    // Waits for the GPU. In the app this runs after Present (deferred storing), so the picture on
+    return true;
+}
+
+int FrameGen::ReadShrunk(Slot& s, bool wait)
+{
+    // Waiting for the GPU happens after Present in the app (deferred storing), so the picture on
     // its way to the screen never waits for it.
+    if (!rife_ || !lowW_ || !lowStaging_) return 0;
+    const uint32_t pw = rife_->Padded(lowW_), ph = rife_->Padded(lowH_);
     D3D11_MAPPED_SUBRESOURCE m{};
-    if (FAILED(context_->Map(lowStaging_.Get(), 0, D3D11_MAP_READ, 0, &m))) return false;
+    const HRESULT hr = context_->Map(lowStaging_.Get(), 0, D3D11_MAP_READ, wait ? 0 : D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
+    if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return -1;
+    if (FAILED(hr)) return 0;
     s.low.resize(size_t(pw) * ph * 3);
     for (uint32_t y = 0; y < ph * 3; ++y)
         std::memcpy(&s.low[size_t(y) * pw], static_cast<const uint8_t*>(m.pData) + size_t(m.RowPitch) * y, size_t(pw) * 2);
     context_->Unmap(lowStaging_.Get(), 0);
-    return true;
+    return 1;
 }
 
 void FrameGen::StartRife(int a, int b)
@@ -391,7 +421,9 @@ FrameGen::Output FrameGen::Process(ID3D11Texture2D* frame, ID3D11ShaderResourceV
     out.showsReal = true;
     out.timing = timing;
     if (!device_ || !frame || !EnsureSize(width, height)) return out;
-    if (deferred_.slot >= 0) {
+    if (deferred_.queued) {
+        FlushStore(); // AfterPresent() was skipped: the readback is still due (lowStaging_ is reused below)
+    } else if (deferred_.slot >= 0) {
         // AfterPresent() was skipped: `frame` already holds a newer picture, so that one is lost.
         log::Warn("Images générées: image précédente non conservée, reprise de zéro");
         Reset();
@@ -443,6 +475,10 @@ FrameGen::Output FrameGen::Process(ID3D11Texture2D* frame, ID3D11ShaderResourceV
         if (pending_ >= 0 && prev_ >= 0 && !midShown_) {
             // The in-between of (prev_, pending_), computed by RIFE during the last frame.
             midShown_ = true;
+            if (pacedByDisplay_) {
+                out.inBetweenDue = true; // RIFE is awaited once the screen is ready (FinishInBetween)
+                return out;
+            }
             if (FinishRife(slots_[prev_], slots_[pending_], tuning_.rifeWaitMs)) {
                 ++rifeFrames_;
                 showGenerated();
@@ -506,6 +542,29 @@ FrameGen::Output FrameGen::Process(ID3D11Texture2D* frame, ID3D11ShaderResourceV
     FlushStore();
     showSlot(slot);
     prev_ = slot;
+    return out;
+}
+
+FrameGen::Output FrameGen::FinishInBetween(ID3D11ShaderResourceView* frameSrv, const FrameTiming& timing, double waitMs)
+{
+    Output out;
+    out.srv = frameSrv;
+    out.showsReal = true;
+    out.timing = timing;
+    if (prev_ < 0 || pending_ < 0) return out; // reset meanwhile
+    if (FinishRife(slots_[prev_], slots_[pending_], waitMs)) {
+        ++rifeFrames_;
+        ++generated_;
+        out.srv = outSrv_.Get();
+        out.generated = true;
+        out.showsReal = false;
+        return out;
+    }
+    ++rifeLate_; // RIFE late: the real picture now, without an in-between (as in Process)
+    out.srv = slots_[pending_].colorSrv.Get();
+    out.timing = slots_[pending_].timing;
+    prev_ = pending_;
+    pending_ = -1;
     return out;
 }
 

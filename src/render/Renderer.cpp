@@ -178,9 +178,9 @@ HRESULT Renderer::Resize(uint32_t width, uint32_t height)
     return CreateBackbufferView();
 }
 
-void Renderer::WaitForFrameSlot(DWORD timeoutMs)
+bool Renderer::WaitForFrameSlot(DWORD timeoutMs)
 {
-    if (waitable_) WaitForSingleObjectEx(waitable_, timeoutMs, TRUE);
+    return !waitable_ || WaitForSingleObjectEx(waitable_, timeoutMs, TRUE) == WAIT_OBJECT_0;
 }
 
 HRESULT Renderer::CreatePipelineObjects()
