@@ -34,6 +34,7 @@ struct PipelineConfig {
     // --test-source: a synthetic card instead of a real one (see TestSource).
     std::wstring testPattern;
     bool testMjpeg = false, testMjpegNoisy = false;
+    double testFps = 60.0; // real rate of the test source (a card's "60" is often 59.93)
 };
 
 struct PipelineStatus {

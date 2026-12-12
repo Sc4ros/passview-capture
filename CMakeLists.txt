@@ -108,6 +108,7 @@ add_executable(PassView WIN32
     src/capture/TestSource.h
     src/pipeline/Frames.h
     src/pipeline/LatencyStats.cpp
+    src/pipeline/DisplayTracker.cpp
     src/pipeline/LatencyStats.h
     src/pipeline/MjpegDecoder.cpp
     src/pipeline/MjpegDecoder.h
@@ -207,7 +208,7 @@ if(PASSVIEW_BUILD_TOOLS)
     target_link_libraries(camtest PRIVATE softcam_baseclasses)
 
     # Offline check of frame generation (synthetic 30 fps game, PSNR against the true picture).
-    add_executable(fgtest tools/fgtest/fgtest.cpp src/render/FrameGen.cpp src/render/FrameSignature.cpp
+    add_executable(fgtest tools/fgtest/fgtest.cpp src/render/FrameGen.cpp src/render/FrameSignature.cpp src/pipeline/DisplayTracker.cpp
         src/render/RifeModel.rc src/util/HResult.cpp src/util/Log.cpp src/util/Threading.cpp
         ${PASSVIEW_RIFE_SHADER_HEADERS} ${PASSVIEW_SHADER_HEADERS})
     target_include_directories(fgtest PRIVATE src "${PASSVIEW_SHADER_DIR}")

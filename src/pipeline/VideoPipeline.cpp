@@ -185,6 +185,7 @@ bool VideoPipeline::OpenTestSource()
     }
     o.mjpeg = config_.testMjpeg || config_.testMjpegNoisy;
     o.mjpegNoisy = config_.testMjpegNoisy;
+    o.fps = config_.testFps;
     VideoMode mode;
     mode.width = o.width & ~1u;
     mode.height = o.height & ~1u;

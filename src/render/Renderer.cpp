@@ -15,6 +15,7 @@
 #include "PSYuy2.h"
 #include "VSFullscreen.h"
 #include "util/HResult.h"
+#include "util/Time.h"
 #include "util/Strings.h"
 
 using Microsoft::WRL::ComPtr;
@@ -538,7 +539,21 @@ HRESULT Renderer::Present(bool vsync)
     const UINT flags = (!vsync && tearingSupported_) ? DXGI_PRESENT_ALLOW_TEARING : 0;
     const HRESULT hr = swapChain_->Present(interval, flags);
     if (FAILED(hr)) log::Error("Present: {}", HrToString(hr));
+    else if (UINT id = 0; SUCCEEDED(swapChain_->GetLastPresentCount(&id))) lastPresentId_ = id;
     return hr;
+}
+
+bool Renderer::PollDisplayed(uint32_t& presentId, uint32_t& refresh, int64_t& qpc)
+{
+    DXGI_FRAME_STATISTICS fs{};
+    if (!swapChain_ || FAILED(swapChain_->GetFrameStatistics(&fs))) return false;
+    if (fs.PresentCount == 0 || fs.PresentCount == polledPresentId_) return false;
+    polledPresentId_ = fs.PresentCount;
+    presentId = fs.PresentCount;
+    refresh = fs.PresentRefreshCount;
+    // The QPC time belongs to the refresh DXGI sampled last: the present's own only if it is that one.
+    qpc = fs.SyncRefreshCount == fs.PresentRefreshCount ? fs.SyncQPCTime.QuadPart : 0;
+    return true;
 }
 
 bool Renderer::PollGpuTime(uint64_t& seq, float& ms)

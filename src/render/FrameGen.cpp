@@ -11,6 +11,7 @@
 #include "CSRifeWarp.h"
 #include "render/RifeEngine.h"
 #include "util/HResult.h"
+#include "util/Time.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -332,6 +333,7 @@ void FrameGen::StartRife(int a, int b)
     if (slots_[a].low.empty() || slots_[b].low.empty()) return; // a downscale failed: the real picture is shown
     RifeEngine::Job job;
     job.id = jobId_ = nextJobId_++;
+    if (slots_[b].timing.tArrival) rifeStartDelay_.Add(time::ToMs(time::Now() - slots_[b].timing.tArrival));
     job.width = lowW_;
     job.height = lowH_;
     job.a = slots_[a].low;
@@ -342,8 +344,12 @@ void FrameGen::StartRife(int a, int b)
 bool FrameGen::FinishRife(const Slot& a, const Slot& b, double waitMs)
 {
     RifeEngine::Result r;
+    if (!rife_ || !jobId_) return false;
     const uint32_t pw = rife_->Padded(lowW_), ph = rife_->Padded(lowH_);
-    if (!rife_ || !jobId_ || !rife_->Take(jobId_, r, waitMs) || r.width != lowW_ || r.height != lowH_ ||
+    const int64_t t0 = time::Now();
+    const bool taken = rife_->Take(jobId_, r, waitMs);
+    rifeWaited_.Add(time::ToMs(time::Now() - t0));
+    if (!taken || r.width != lowW_ || r.height != lowH_ ||
         r.flow.size() != size_t(pw) * ph * 4 || r.mask.size() != size_t(pw) * ph)
         return false;
     context_->UpdateSubresource(flowTex_.Get(), 0, nullptr, r.flow.data(), pw * 2, 0);

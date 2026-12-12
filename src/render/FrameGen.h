@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "pipeline/DisplayTracker.h"
 #include "pipeline/LatencyStats.h"
 #include "render/FrameSignature.h"
 
@@ -66,6 +67,9 @@ public:
     void SetRife(RifeEngine* engine);
     uint64_t RifeFrames() const { return rifeFrames_; } // in-between pictures made by RIFE
     uint64_t RifeLate() const { return rifeLate_; }     // ...and those where RIFE was late (real picture shown)
+    // How long after a new picture's arrival RIFE got it, and how long in-betweens waited for RIFE.
+    StatSummary RifeStartDelay() const { return rifeStartDelay_.Summary(); }
+    StatSummary RifeWaited() const { return rifeWaited_.Summary(); }
 
     // Tuning knobs (exposed for the offline test tool).
     struct Tuning {
@@ -134,6 +138,7 @@ private:
     uint64_t jobId_ = 0;                  // RIFE job of the pending pair
     uint64_t nextJobId_ = 1;
     uint64_t rifeFrames_ = 0, rifeLate_ = 0;
+    SampleStats rifeStartDelay_, rifeWaited_;
 
     struct DeferredStore {
         int slot = -1;                    // slot waiting for its picture (-1 = none)

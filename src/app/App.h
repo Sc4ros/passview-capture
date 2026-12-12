@@ -15,6 +15,7 @@
 #include "audio/AudioDevices.h"
 #include "audio/AudioEngine.h"
 #include "config/Settings.h"
+#include "pipeline/DisplayTracker.h"
 #include "pipeline/LatencyStats.h"
 #include "pipeline/VideoPipeline.h"
 #include "render/FrameGen.h"
@@ -74,6 +75,7 @@ private:
     Renderer renderer_;
     VideoPipeline pipeline_;
     LatencyStats stats_;
+    DisplayTracker display_; // what really reached the screen (repeats, arrival -> screen)
     ui::UiLayer ui_;
     std::vector<DeviceEntry> devicesCache_;
 

@@ -747,6 +747,10 @@ void App::Tick(bool force)
     const HRESULT hr = renderer_.Present(settings_.vsync);
     ft.tPresented = time::Now();
     lastRenderQpc_ = ft.tPresented;
+    if (SUCCEEDED(hr)) display_.Presented(renderer_.LastPresentId(), newFrame && submitted, countFrame ? ft.tArrival : 0, ft.tPresented);
+    uint32_t shownId = 0, shownRefresh = 0;
+    int64_t shownQpc = 0;
+    if (renderer_.PollDisplayed(shownId, shownRefresh, shownQpc)) display_.Displayed(shownId, shownRefresh, shownQpc);
     if (countFrame) {
         stats_.Add(ft);
         ++presentedFrames_;
@@ -815,10 +819,17 @@ void App::LogSummary()
     log::Info("GPU                : {}", fmt(stats_.Gpu(n)));
     log::Info("Carte -> arrivée   : {}  (horodatage de la carte, transfert USB inclus)", fmt(stats_.DeviceToArrival(n)));
     log::Info("Intervalle         : {}", fmt(stats_.PresentInterval(n)));
+    log::Info("Arrivée -> écran   : {}  (statistiques DXGI)", fmt(display_.ArrivalToScreen()));
+    log::Info("Écran              : {} images suivies | {} rafraîchissement(s) répété(s) | {} image(s) jamais montrée(s) en entier",
+        display_.Pictures(), display_.Repeats(), display_.Skipped());
     if (settings_.frameGen)
         log::Info("Images générées    : {} | dont RIFE: {} | RIFE en retard (image réelle montrée): {} | RIFE: {:.1f} ms par image | précision {}",
             frameGen_.Generated(), frameGen_.RifeFrames(), frameGen_.RifeLate(), rife_.AverageMs(),
             !settings_.frameGenHighPrecision ? "normale" : precisionFallback_ ? "haute -> normale" : "haute");
+    if (settings_.frameGen) {
+        log::Info("RIFE démarré après : {}  (arrivée de la nouvelle image -> RIFE l'a)", fmt(frameGen_.RifeStartDelay()));
+        log::Info("Attente de RIFE    : {}", fmt(frameGen_.RifeWaited()));
+    }
 }
 
 } // namespace pv

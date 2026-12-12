@@ -68,6 +68,9 @@ AppOptions ParseCommandLine()
             o.pipeline.testPattern = next();
             std::string why;
             if (!TestSource::ParsePattern(o.pipeline.testPattern, &why)) o.error = why;
+        } else if (a == L"--test-fps") {
+            o.pipeline.testFps = _wtof(next().c_str());
+            if (o.pipeline.testFps < 10.0 || o.pipeline.testFps > 240.0) o.error = "--test-fps : de 10 à 240 images/s";
         } else if (a == L"--test-mjpeg") {
             o.pipeline.testMjpeg = true;
         } else if (a == L"--test-mjpeg-noisy") {
@@ -120,7 +123,8 @@ Usage: PassView.exe [options]
                            2 = jeu à 30 i/s, 1 = 60 i/s, 2,3 = 24 i/s, fixe = image fixe,
                            segments de 6 s séparés par /  (ex. 2/1/fixe/2,3)
                            --mode WxH choisit la taille, --test-mjpeg envoie du MJPEG
-                           (--test-mjpeg-noisy : encodeur imparfait)
+                           (--test-mjpeg-noisy : encodeur imparfait), --test-fps 59.93
+                           son vrai rythme (60 par défaut)
   --camera-install <user|machine> [nom]
                            Installe la caméra virtuelle (user = sans droits admin)
   --camera-uninstall <user|machine>

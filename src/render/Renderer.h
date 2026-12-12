@@ -64,6 +64,11 @@ public:
     void DrawVideo(ScaleMode mode, ID3D11ShaderResourceView* source = nullptr, float sharpness = 0.0f);
     void EndFrame();
     HRESULT Present(bool vsync);
+    // DXGI id of the last successful Present.
+    uint32_t LastPresentId() const { return lastPresentId_; }
+    // Newest present that reached the screen (DXGI frame statistics), if it changed since the last
+    // call: its id, the screen refresh that showed it, and when (QPC, 0 if unknown).
+    bool PollDisplayed(uint32_t& presentId, uint32_t& refresh, int64_t& qpc);
 
     // Oldest finished GPU timing, if any (non-blocking).
     bool PollGpuTime(uint64_t& seq, float& ms);
@@ -97,6 +102,7 @@ private:
     Microsoft::WRL::ComPtr<IDXGISwapChain2> swapChain_;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> backbufferRtv_;
     HANDLE waitable_ = nullptr;
+    uint32_t lastPresentId_ = 0, polledPresentId_ = 0;
     UINT swapFlags_ = 0;
     bool tearingSupported_ = false;
     bool usingWarp_ = false;

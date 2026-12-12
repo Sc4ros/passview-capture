@@ -32,6 +32,7 @@ public:
         bool mjpeg = false;
         bool mjpegNoisy = false; // re-encode every copy with a different quality (imperfect card encoder)
         double segmentSeconds = 6.0;
+        double fps = 60.0; // frames per second actually sent (the mode still says 60)
     };
 
     // Returns false (and logs why) if the pattern cannot be parsed.

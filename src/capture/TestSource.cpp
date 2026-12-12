@@ -290,9 +290,9 @@ void TestSource::Run()
     tjhandle tj = opt_.mjpeg ? tj3Init(TJINIT_COMPRESS) : nullptr;
     HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
 
-    const int64_t period = time::Frequency() / 60;
+    const double period = static_cast<double>(time::Frequency()) / opt_.fps;
     const int64_t t0 = time::Now();
-    const uint64_t segFrames = static_cast<uint64_t>(std::max(1.0, opt_.segmentSeconds * 60.0));
+    const uint64_t segFrames = static_cast<uint64_t>(std::max(1.0, opt_.segmentSeconds * opt_.fps));
     std::vector<uint8_t> picture;
     uint64_t g = 0;          // game picture shown
     uint64_t rendered = ~0ull;
@@ -301,7 +301,7 @@ void TestSource::Run()
     int repeatsLeft = 0;
 
     for (uint64_t n = 0; !stop_; ++n) {
-        const int64_t due = t0 + static_cast<int64_t>(n) * period;
+        const int64_t due = t0 + static_cast<int64_t>(static_cast<double>(n) * period);
         const int64_t wait = due - time::Now();
         if (wait > 0 && timer) {
             LARGE_INTEGER rel;
