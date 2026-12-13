@@ -10,6 +10,7 @@
 //   fgtest pair <dir>      (interpolate dir\previous.ppm and dir\next.ppm into dir\generated.ppm,
 //                           PSNR against dir\truth.ppm when there is one)
 //   both: model=<dir> pad=<32|64|128> (another RIFE network) work=<width> (RIFE's largest work width)
+//   fgtest cadence   (detection of the game's pace, against simulated games; no GPU)
 //   fgtest sharpen <in.ppm> <out.ppm> <0..1> [outW outH]   (PassView's "Netteté" draw, GPU time)
 
 #include <windows.h>
@@ -18,6 +19,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -25,6 +27,7 @@
 
 #include "PSBlitSharp.h"
 #include "VSFullscreen.h"
+#include "render/Cadence.h"
 #include "render/FrameGen.h"
 #include "render/Sharpen.h"
 #include "render/RifeEngine.h"
@@ -323,6 +326,192 @@ int PairMain(const wchar_t* dirW)
     return 0;
 }
 
+// fgtest cadence: the detection of the game's pace (pv::Cadence) against simulated games, seen frame by
+// frame as a 60 Hz capture card sends them. No GPU. Returns 1 when one of them is not as expected.
+// The detection of PassView 1.3.4 and before runs on the same games, for comparison.
+struct Game {
+    const char* name;
+    // The scene at captured frame f: which game picture it is, and how far the scene has moved (brightness levels).
+    void (*at)(int f, int& picture, double& moved);
+    double noise;      // difference between two copies (compressed pictures)
+    float minLimit;    // Cadence::SetMinLimit
+    int minStarts, maxStarts;
+    double minActive, maxActive; // share of the time generation must be on
+};
+
+constexpr int kCadenceFrames = 60 * 60; // a minute
+
+// Games told frame by frame: is captured frame f a new picture? The scene moves 25 levels per picture.
+template <bool (*Fresh)(int)>
+void Sequence(int f, int& p, double& m)
+{
+    static std::vector<int> pictures;
+    if (pictures.empty()) {
+        int n = 0;
+        for (int i = 0; i < kCadenceFrames; ++i) pictures.push_back(n += Fresh(i) ? 1 : 0);
+    }
+    p = pictures[std::clamp(f, 0, kCadenceFrames - 1)];
+    m = p * 25.0;
+}
+
+uint32_t g_seed = 12345;
+int Random(int lo, int hi) // deterministic: the same games every run
+{
+    g_seed = g_seed * 1664525u + 1013904223u;
+    return lo + static_cast<int>((g_seed >> 8) % static_cast<uint32_t>(hi - lo + 1));
+}
+
+// A game at 30 images/s whose frames come out at once now and then, for 5 to 9 captured frames (the
+// pattern of a player's log: "NNNNNNNNNcNcNcNc"), every 0.5 to 2 s.
+bool BurstsFresh(int f)
+{
+    static std::vector<bool> fresh;
+    if (fresh.empty()) {
+        g_seed = 777;
+        int i = 0;
+        while (i < kCadenceFrames) {
+            for (int k = Random(30, 120); k > 0 && i < kCadenceFrames; --k, ++i) fresh.push_back(i % 2 == 0);
+            for (int k = Random(5, 9); k > 0 && i < kCadenceFrames; --k, ++i) fresh.push_back(true);
+        }
+    }
+    return fresh[f];
+}
+// The same with a burst of 9 every second.
+bool Burst9Fresh(int f) { const int s = f % 60; return s < 9 || s % 2 == 1; }
+// A game at 30 images/s with short moments without motion (0.2 to 1 s) every 1 to 3 s ("cccccccccccNcNcN").
+bool ShortStillsFresh(int f)
+{
+    static std::vector<bool> fresh;
+    if (fresh.empty()) {
+        g_seed = 4242;
+        int i = 0;
+        while (i < kCadenceFrames) {
+            for (int k = Random(60, 180); k > 0 && i < kCadenceFrames; --k, ++i) fresh.push_back(i % 2 == 0);
+            for (int k = Random(12, 60); k > 0 && i < kCadenceFrames; --k, ++i) fresh.push_back(false);
+        }
+    }
+    return fresh[f];
+}
+// A menu at 60 images/s for 3 s, then the game at 30 images/s for 9 s.
+bool MenuFresh(int f) { const int s = f % 720; return s < 180 || s % 2 == 0; }
+// A game whose pace wanders between 40 and 50 images/s.
+bool Wander40Fresh(int f)
+{
+    static std::vector<bool> fresh;
+    if (fresh.empty()) {
+        g_seed = 99;
+        double t = 0;
+        int last = -1;
+        while (static_cast<int>(fresh.size()) < kCadenceFrames) {
+            t += 60.0 / Random(40, 50); // captured frames until the next game picture
+            const int at = static_cast<int>(t);
+            while (static_cast<int>(fresh.size()) < std::min(at, kCadenceFrames)) fresh.push_back(false);
+            if (at != last && at < kCadenceFrames) fresh.push_back(true);
+            last = at;
+        }
+    }
+    return fresh[f];
+}
+// A game at 30 images/s with uneven frame pacing: now and then a picture stays 3 frames and the next one 1.
+bool PacingFresh(int f)
+{
+    static std::vector<bool> fresh;
+    if (fresh.empty()) {
+        g_seed = 31337;
+        while (static_cast<int>(fresh.size()) < kCadenceFrames) {
+            for (int k = Random(5, 30); k > 0; --k) fresh.insert(fresh.end(), {true, false});
+            fresh.insert(fresh.end(), {true, false, false, true});
+        }
+        fresh.resize(kCadenceFrames);
+    }
+    return fresh[f];
+}
+
+// PassView 1.3.4's detection, for comparison: a copy when at most one block changed by more than 10 levels.
+struct OldCadence {
+    uint32_t history = 0;
+    uint64_t seen = 0;
+    bool active = false;
+    bool Add(bool dup) // returns true when generation starts
+    {
+        history = (history << 1) | (dup ? 1u : 0u);
+        ++seen;
+        const int window = static_cast<int>(std::min<uint64_t>(seen, 16));
+        const int dups = std::popcount(history & 0xFFFFu);
+        const int fresh = window - dups;
+        const uint32_t freshBits = ~history & 0xFFu;
+        const int fastDups = std::popcount(history & 0xFFu);
+        const bool fastRhythm = seen >= 8 && fastDups >= 3 && 8 - fastDups >= 3 && (freshBits & (freshBits >> 1)) == 0;
+        const uint32_t dup16 = history & 0xFFFFu, fresh16 = ~history & 0xFFFFu;
+        const int rhythm = std::popcount((fresh16 >> 1) & dup16);
+        if (!active && ((window >= 16 && dups >= 7 && fresh >= 4 && rhythm >= 6) || fastRhythm)) return active = true;
+        if (active && window >= 16 && !fastRhythm && (dups <= 5 || fresh <= 1)) active = false;
+        return false;
+    }
+};
+
+int CadenceMain()
+{
+    using C = pv::Cadence;
+    constexpr int kFrames = kCadenceFrames;
+    static const Game games[] = {
+        {"30 i/s, mouvement rapide", [](int f, int& p, double& m) { p = f / 2; m = p * 40.0; }, 0, C::kMinLimitRaw, 1, 1, 0.99, 1},
+        {"30 i/s, mouvement lent", [](int f, int& p, double& m) { p = f / 2; m = p * 4.0; }, 0, C::kMinLimitRaw, 1, 1, 0.95, 1},
+        {"30 i/s, lent puis rapide (1 s)", [](int f, int& p, double& m) { p = f / 2; m = p * (f / 60 % 2 ? 30.0 : 4.0) + f / 60 * 1000; }, 0, C::kMinLimitRaw, 1, 1, 0.95, 1},
+        {"30 i/s, pauses de 3 s", [](int f, int& p, double& m) { const int s = f % 360; p = f / 360 * 90 + std::min(s, 180) / 2; m = p * 20.0; }, 0, C::kMinLimitRaw, 1, 1, 0.95, 1},
+        {"30 i/s, pauses courtes (0,2 a 1 s)", Sequence<ShortStillsFresh>, 0, C::kMinLimitRaw, 1, 1, 0.95, 1},
+        {"30 i/s, MJPEG bruite", [](int f, int& p, double& m) { p = f / 2; m = p * 25.0; }, 6, C::kMaxLimit, 1, 1, 0.95, 1},
+        {"30 i/s, une copie perdue sur 20", [](int f, int& p, double& m) { const int g = f + f / 19; p = g / 2; m = p * 25.0; }, 0, C::kMinLimitRaw, 1, 1, 0.95, 1},
+        {"30 i/s, rythme irregulier", Sequence<PacingFresh>, 0, C::kMinLimitRaw, 1, 1, 0.95, 1},
+        {"30 i/s, rafales a 60 i/s (0,2 s)", [](int f, int& p, double& m) { const int b = f / 120 * 6 + std::clamp(f % 120 - 108, 0, 12) / 2; p = f / 2 + b; m = p * 25.0; }, 0, C::kMinLimitRaw, 1, 1, 0.95, 1},
+        {"30 i/s, rafales de 9 images chaque s", Sequence<Burst9Fresh>, 0, C::kMinLimitRaw, 1, 1, 0.95, 1},
+        {"30 i/s, rafales de 5-9 images (journal)", Sequence<BurstsFresh>, 0, C::kMinLimitRaw, 1, 1, 0.95, 1},
+        {"24 i/s", [](int f, int& p, double& m) { p = f * 2 / 5; m = p * 30.0; }, 0, C::kMinLimitRaw, 1, 1, 0.95, 1},
+        {"20 i/s", [](int f, int& p, double& m) { p = f / 3; m = p * 30.0; }, 0, C::kMinLimitRaw, 1, 1, 0.95, 1},
+        {"40 i/s", [](int f, int& p, double& m) { p = f * 2 / 3; m = p * 30.0; }, 0, C::kMinLimitRaw, 0, 0, 0, 0},
+        {"45 i/s", [](int f, int& p, double& m) { p = f * 3 / 4; m = p * 30.0; }, 0, C::kMinLimitRaw, 0, 0, 0, 0},
+        {"40 a 50 i/s, variable", Sequence<Wander40Fresh>, 0, C::kMinLimitRaw, 0, 0, 0, 0},
+        {"60 i/s, mouvement rapide", [](int f, int& p, double& m) { p = f; m = p * 30.0; }, 0, C::kMinLimitRaw, 0, 0, 0, 0},
+        {"60 i/s, mouvement lent", [](int f, int& p, double& m) { p = f; m = p * 4.0; }, 0, C::kMinLimitRaw, 0, 0, 0, 0},
+        {"60 i/s, chutes a 30 i/s (0,15 s)", [](int f, int& p, double& m) { const int s = f % 90; p = f / 90 * 86 + (s < 81 ? s : 81 + (s - 81) / 2); m = p * 30.0; }, 0, C::kMinLimitRaw, 0, 1, 0, 0.05},
+        {"30 puis 60 i/s, 1 s chacun", [](int f, int& p, double& m) { const int s = f % 120; p = f / 120 * 90 + (s < 60 ? s / 2 : 30 + s - 60); m = p * 30.0; }, 0, C::kMinLimitRaw, 0, 15, 0, 1},
+        {"menu a 60 i/s 3 s, jeu a 30 i/s 9 s", Sequence<MenuFresh>, 0, C::kMinLimitRaw, 4, 5, 0.65, 0.8},
+        {"image fixe", [](int, int& p, double& m) { p = 0; m = 0; }, 0, C::kMinLimitRaw, 0, 0, 0, 0},
+        {"menu fixe, curseur qui clignote", [](int f, int& p, double& m) { p = f / 15; m = (p % 2) * 40.0; }, 0, C::kMinLimitRaw, 0, 0, 0, 0},
+    };
+    bool ok = true;
+    for (const Game& g : games) {
+        C cadence;
+        cadence.SetMinLimit(g.minLimit);
+        OldCadence old;
+        double stored = -1e9, oldStored = -1e9; // the newest picture
+        int picture = -1, starts = 0, active = 0, wrong = 0, oldStarts = 0, oldActive = 0;
+        for (int f = 0; f < kFrames; ++f) {
+            int p = 0;
+            double m = 0;
+            g.at(f, p, m);
+            m += f % 2 ? g.noise : 0.0;
+            const float change = static_cast<float>(std::min(200.0, std::abs(m - stored)));
+            const bool copy = cadence.IsCopy(change);
+            if (f > 4 && copy != (p == picture)) ++wrong;
+            if (!copy) stored = m;
+            if (cadence.Add(copy, change) == C::Event::Started) ++starts;
+            active += cadence.Active();
+            const bool oldCopy = std::min(200.0, std::abs(m - oldStored)) <= 10.0;
+            if (!oldCopy) oldStored = m;
+            oldStarts += old.Add(oldCopy);
+            oldActive += old.active;
+            picture = p;
+        }
+        const double share = double(active) / kFrames;
+        const bool good = starts >= g.minStarts && starts <= g.maxStarts && share >= g.minActive && share <= g.maxActive;
+        ok &= good;
+        std::printf("%-6s %-40s demarrages %3d (1.3.4 : %3d), active %3.0f %% du temps (1.3.4 : %3.0f %%), %d images mal reconnues\n",
+            good ? "ok" : "ERREUR", g.name, starts, oldStarts, share * 100.0, 100.0 * oldActive / kFrames, wrong);
+    }
+    return ok ? 0 : 1;
+}
+
 } // namespace
 
 // The renderer's sharpened draw (VSFullscreen + PSBlitSharp) of a picture into a target of any size.
@@ -439,6 +628,7 @@ int wmain(int argc, wchar_t** argv)
         else if (a.rfind("out=", 0) == 0) g_outName = a.substr(4);
     }
     if (argc >= 3 && !wcscmp(argv[1], L"pair")) return PairMain(argv[2]);
+    if (argc >= 2 && !wcscmp(argv[1], L"cadence")) return CadenceMain();
     if (argc < 4) {
         std::printf("usage: fgtest <background.jpg> <cut.jpg> <out-dir> [w=1920 h=1080 speed=1 ...]\n");
         return 2;

@@ -711,6 +711,7 @@ void App::Tick(bool force)
     };
     if (settings_.frameGen && newFrame && submitted) {
         frameGen_.SetPacedByDisplay(!slotReady);
+        frameGen_.SetCompressedSource(status.mode.format == PixelFormat::MJPEG);
         const FrameGen::Output fg = frameGen_.Process(renderer_.FrameTexture(), renderer_.FrameSrv(), renderer_.FrameWidth(),
             renderer_.FrameHeight(), renderer_.Signature(), ft);
         inBetweenDue = fg.inBetweenDue;
