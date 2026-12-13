@@ -9,8 +9,10 @@
 #include <shellapi.h>
 #include <windowsx.h>
 
+#include <chrono>
 #include <filesystem>
 #include <format>
+#include <future>
 #include <mutex>
 #include <thread>
 
@@ -45,6 +47,19 @@ constexpr int kCatchUpMaxStreak = 960; // when skipping did not help: doubled ea
 constexpr int kCatchUpGrace = 180;     // 3 s
 
 std::mutex g_saveMutex;
+
+// Opens a folder, a web page or Explorer on a file away from the picture: ShellExecute waits for
+// Explorer or the browser to start, and frames arriving meanwhile never reached the screen.
+void ShellOpenInBackground(std::wstring file, std::wstring params = {})
+{
+    std::thread([file = std::move(file), params = std::move(params)] {
+        SetCurrentThreadName(L"PassView ouverture");
+        // Asked by ShellExecute's documentation: Shell extensions may be involved.
+        const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        ShellExecuteW(nullptr, L"open", file.c_str(), params.empty() ? nullptr : params.c_str(), nullptr, SW_SHOWNORMAL);
+        if (SUCCEEDED(co)) CoUninitialize();
+    }).detach();
+}
 
 PixelFormat ParseFormat(const std::string& s)
 {
@@ -146,7 +161,11 @@ int App::Run(const AppOptions& options)
 
         if (options.runSeconds > 0 && time::ToMs(time::Now() - start) >= options.runSeconds * 1000.0) {
             LogSummary();
-            ExportCsv();
+            if (exportJob_.valid()) exportJob_.wait();
+            PollExport();
+            ExportCsv(false);
+            exportJob_.wait(); // the run ends here: the file must be complete
+            PollExport();
             window_.Destroy();
         }
     }
@@ -449,12 +468,8 @@ void App::ApplyUiActions(const ui::UiActions& a)
     }
     if (a.refreshDevices) pipeline_.RequestDeviceRefresh();
     if (a.settingsChanged) MarkSettingsDirty();
-    if (a.openLogsFolder) {
-        const auto dir = log::LogFilePath().parent_path();
-        ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    }
-    if (a.openUpdatePage && !newVersion_.empty())
-        ShellExecuteW(nullptr, L"open", UpdateCheck::ReleasePage(newVersion_).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (a.openLogsFolder) ShellOpenInBackground(log::LogFilePath().parent_path().wstring());
+    if (a.openUpdatePage && !newVersion_.empty()) ShellOpenInBackground(UpdateCheck::ReleasePage(newVersion_));
     if (a.exportCsv) ExportCsv();
     if (a.resetStats) stats_.Reset();
     if (a.volumeChanged) ApplyVolume();
@@ -955,6 +970,7 @@ void App::Tick(bool force)
     frameGen_.AfterPresent();
     submitCamera();
     ApplyUiActions(actions);
+    PollExport();
     UpdateCursor();
 
     uint64_t gpuSeq = 0;
@@ -971,23 +987,30 @@ void App::Tick(bool force)
     }
 }
 
-void App::ExportCsv()
+void App::ExportCsv(bool show)
 {
+    if (exportJob_.valid()) return; // the previous export is still being written
     SYSTEMTIME st;
     GetLocalTime(&st);
-    const auto file = log::AppDataDir() / L"mesures" /
-                      std::format(L"latence-{:04}{:02}{:02}-{:02}{:02}{:02}.csv", st.wYear, st.wMonth, st.wDay, st.wHour,
-                          st.wMinute, st.wSecond);
-    if (stats_.ExportCsv(file)) {
-        log::Info("Mesures exportées: {}", Utf8(file.wstring()));
-        ui_.ShowToast("Mesures exportées : " + Utf8(file.filename().wstring()), ICON_CHECK);
-        if (options_.runSeconds <= 0) {
-            ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + file.wstring() + L"\"").c_str(), nullptr,
-                SW_SHOWNORMAL);
-        }
+    exportFile_ = log::AppDataDir() / L"mesures" /
+                  std::format(L"latence-{:04}{:02}{:02}-{:02}{:02}{:02}.csv", st.wYear, st.wMonth, st.wDay, st.wHour,
+                      st.wMinute, st.wSecond);
+    exportShow_ = show;
+    // Written away from the picture, from a copy of the measures (new ones keep coming); Explorer is
+    // opened the same way. Both used to hold up the video: 26 frames lost in a real game.
+    exportJob_ = std::async(std::launch::async, [stats = stats_, file = exportFile_] { return stats.ExportCsv(file); });
+}
+
+void App::PollExport()
+{
+    if (!exportJob_.valid() || exportJob_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    if (exportJob_.get()) {
+        log::Info("Mesures exportées: {}", Utf8(exportFile_.wstring()));
+        ui_.ShowToast("Mesures exportées : " + Utf8(exportFile_.filename().wstring()), ICON_CHECK);
+        if (exportShow_) ShellOpenInBackground(L"explorer.exe", L"/select,\"" + exportFile_.wstring() + L"\"");
     } else {
         ui_.ShowToast("Échec de l'export (voir le journal)", ICON_TRIANGLE_EXCLAMATION);
-        log::Error("Impossible d'écrire {}", Utf8(file.wstring()));
+        log::Error("Impossible d'écrire {}", Utf8(exportFile_.wstring()));
     }
 }
 

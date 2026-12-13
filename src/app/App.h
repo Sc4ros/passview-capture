@@ -3,6 +3,8 @@
 #include <windows.h>
 
 #include <atomic>
+#include <filesystem>
+#include <future>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -65,7 +67,9 @@ private:
     void SetFullscreen(bool on);
     void MarkSettingsDirty();
     void SaveSettingsNow(bool async);
-    void ExportCsv();
+    // Writes the measures to a CSV file in the background; show: then opens Explorer on it (the button).
+    void ExportCsv(bool show = true);
+    void PollExport(); // export done: toast, Explorer
     void LogSummary();
     // One line a minute while the video flows: what the screen and generated frames did (what went wrong, if
     // anything, in a real game).
@@ -88,6 +92,9 @@ private:
     Renderer renderer_;
     VideoPipeline pipeline_;
     LatencyStats stats_;
+    std::future<bool> exportJob_; // the measures being written to exportFile_ (see ExportCsv)
+    std::filesystem::path exportFile_;
+    bool exportShow_ = false;
     DisplayTracker display_; // what really reached the screen (repeats, arrival -> screen)
     ui::UiLayer ui_;
     std::vector<DeviceEntry> devicesCache_;
