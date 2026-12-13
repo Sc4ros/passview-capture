@@ -116,27 +116,43 @@ std::string RifeEngine::Description() const
     return description_;
 }
 
-void RifeEngine::Submit(Job& job)
+void RifeEngine::Submit(Job& job) { Push(job, true); }
+
+void RifeEngine::Queue(Job& job) { Push(job, false); }
+
+void RifeEngine::Push(Job& job, bool replace)
 {
     {
         std::lock_guard lock(mutex_);
-        std::swap(job_, job);
-        hasJob_ = true;
+        if (replace) jobCount_ = 0;
+        if (jobCount_ == kQueue) { // full: the oldest goes (to the spare end), its memory comes back in `job`
+            std::rotate(jobs_.begin(), jobs_.begin() + 1, jobs_.end());
+            --jobCount_;
+        }
+        std::swap(jobs_[jobCount_++], job);
     }
     cv_.notify_all();
+}
+
+int RifeEngine::FindResult(uint64_t id) const
+{
+    for (int i = 0; i < kQueue; ++i)
+        if (hasResult_[i] && results_[i].id == id) return i;
+    return -1;
 }
 
 bool RifeEngine::Take(uint64_t id, Result& out, double maxWaitMs)
 {
     std::unique_lock lock(mutex_);
-    const auto ready = [&] { return hasResult_ && result_.id == id; };
-    if (!ready()) {
+    int i = FindResult(id);
+    if (i < 0) {
         // Not there yet: wait, unless the job is not even queued or running any more.
-        cv_.wait_for(lock, std::chrono::duration<double, std::milli>(maxWaitMs), [&] { return ready() || stop_.load(); });
-        if (!ready()) return false;
+        cv_.wait_for(lock, std::chrono::duration<double, std::milli>(maxWaitMs),
+            [&] { return (i = FindResult(id)) >= 0 || stop_.load(); });
+        if (i < 0) return false;
     }
-    std::swap(out, result_);
-    hasResult_ = false;
+    std::swap(out, results_[i]);
+    hasResult_[i] = false;
     return true;
 }
 
@@ -250,12 +266,19 @@ void RifeEngine::Run(std::string preferredGpu)
         struct Prepared {
             int wp = 0, hp = 0; // plane size it was recorded for
             std::unique_ptr<ncnn::VkCompute> cmd;
-            ncnn::VkMat staging[2]; // where the two pictures go (memory the CPU writes and the GPU reads)
+            // Where the two pictures and the "when" plane go (memory the CPU writes and the GPU reads).
+            ncnn::VkMat staging[3];
+            float timestep = 0.5f; // what the "when" plane holds
             ncnn::Mat outFlow, outMask;
         };
         std::unique_ptr<Prepared> prepared;
         const bool half = opt.use_fp16_storage || opt.use_fp16_packed; // ncnn turns these off on GPUs without fp16
-        ncnn::Mat ts; // the "when" input: a plane of 0.5 (halfway between A and B), kept between pictures
+        // The "when" input (in2): a plane holding the in-between's moment, 0.5 = halfway between A and B.
+        auto fillTimestep = [&](ncnn::VkMat& st, size_t plane, float t) {
+            if (half) std::fill_n(static_cast<uint16_t*>(st.mapped_ptr()), plane, ncnn::float32_to_float16(t));
+            else std::fill_n(static_cast<float*>(st.mapped_ptr()), plane, t);
+            stagingAllocator.flush(st.data);
+        };
         // The results land in the same memory every time rather than in freshly allocated pages.
         ncnn::UnlockedPoolAllocator resultAllocator;
         ncnn::Option optResult = opt;
@@ -265,15 +288,6 @@ void RifeEngine::Run(std::string preferredGpu)
             prepared.reset(); // first: gives its buffers back to the allocators
             auto pr = std::make_unique<Prepared>();
             const size_t plane = size_t(wp) * hp;
-            if (ts.w != wp || ts.h != hp) {
-                ts.create(wp, hp, 1, static_cast<size_t>(half ? 2u : 4u));
-                if (ts.empty()) return false;
-                if (half) {
-                    std::fill_n(static_cast<uint16_t*>(ts.data), plane, ncnn::float32_to_float16(0.5f));
-                } else {
-                    ts.fill(0.5f);
-                }
-            }
             pr->wp = wp;
             pr->hp = hp;
             pr->cmd = std::make_unique<ncnn::VkCompute>(vkdev);
@@ -290,7 +304,19 @@ void RifeEngine::Run(std::string preferredGpu)
                 st.data->stage_flags = VK_PIPELINE_STAGE_HOST_BIT;
                 vkdev->convert_packing(st, gIn[i], 1, castTo, cmd, opt);
             }
-            cmd.record_upload(ts, gIn[2], opt);
+            {
+                // The "when" plane, as VkCompute::record_upload would send it (same staging memory, same
+                // conversion), but in memory of its own that infer() rewrites when a job asks for
+                // another moment than halfway.
+                ncnn::VkMat& st = pr->staging[2];
+                st.create(wp, hp, 1, static_cast<size_t>(half ? 2u : 4u), &stagingAllocator);
+                if (st.empty() || st.cstep != plane || !st.mapped_ptr()) return false;
+                fillTimestep(st, plane, 0.5f);
+                pr->timestep = 0.5f;
+                st.data->access_flags = VK_ACCESS_HOST_WRITE_BIT;
+                st.data->stage_flags = VK_PIPELINE_STAGE_HOST_BIT;
+                vkdev->convert_packing(st, gIn[2], 1, castTo, cmd, opt);
+            }
             ncnn::Extractor ex = net.create_extractor();
             ex.set_blob_vkallocator(&blobAllocator);
             ex.set_workspace_vkallocator(&blobAllocator);
@@ -330,6 +356,7 @@ void RifeEngine::Run(std::string preferredGpu)
                 }
                 stagingAllocator.flush(pr->staging[i].data);
             }
+            if (job.timestep != pr->timestep) fillTimestep(pr->staging[2], plane, job.timestep);
             if (pr->cmd->submit_and_wait() != 0) return false;
             ncnn::Mat outFlow = pr->outFlow, outMask = pr->outMask;
             if (outFlow.elempack != 1 || outMask.elempack != 1 || outFlow.w != wp || outFlow.h != hp || outFlow.c < 4 ||
@@ -406,10 +433,12 @@ void RifeEngine::Run(std::string preferredGpu)
             }
             {
                 std::unique_lock lock(mutex_);
-                cv_.wait(lock, [&] { return hasJob_ || stop_.load(); });
+                cv_.wait(lock, [&] { return jobCount_ > 0 || stop_.load(); });
                 if (stop_) break;
-                std::swap(job, job_);
-                hasJob_ = false;
+                // The oldest waiting job; this thread's old one goes to the spare end of the list.
+                std::swap(job, jobs_[0]);
+                std::rotate(jobs_.begin(), jobs_.begin() + 1, jobs_.begin() + jobCount_);
+                --jobCount_;
             }
             const auto s = std::chrono::steady_clock::now();
             if (!infer(job, r)) {
@@ -421,8 +450,17 @@ void RifeEngine::Run(std::string preferredGpu)
             averageMs_ = averageMs_.load() * 0.9f + r.ms * 0.1f;
             {
                 std::lock_guard lock(mutex_);
-                std::swap(result_, r);
-                hasResult_ = true;
+                // A free place, else the oldest result (never taken: its picture was no longer needed).
+                int slot = -1;
+                for (int i = 0; i < kQueue && slot < 0; ++i)
+                    if (!hasResult_[i]) slot = i;
+                if (slot < 0) {
+                    slot = 0;
+                    for (int i = 1; i < kQueue; ++i)
+                        if (results_[i].id < results_[slot].id) slot = i;
+                }
+                std::swap(results_[slot], r);
+                hasResult_[slot] = true;
             }
             cv_.notify_all();
         }

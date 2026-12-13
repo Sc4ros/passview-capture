@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -15,10 +16,10 @@ namespace pv {
 // own thread. Computes the generated frames ("Images générées").
 //
 // FrameGen hands it two small pictures (about 960x540) of two consecutive game pictures A and B. It
-// returns, for the picture halfway between them, where each pixel comes from in A and in B (two
-// motion vectors) and how much of each to use (mask). FrameGen then builds the full-resolution
-// picture from the full-resolution A and B with a D3D11 shader, so the result stays sharp while the
-// network only works on a quarter of the pixels.
+// returns, for a picture between them (halfway, or at any other moment: Job::timestep), where each
+// pixel comes from in A and in B (two motion vectors) and how much of each to use (mask). FrameGen
+// then builds the full-resolution picture from the full-resolution A and B with a D3D11 shader, so
+// the result stays sharp while the network only works on a quarter of the pixels.
 class RifeEngine {
 public:
     enum class State { Off, Loading, Ready, Failed };
@@ -29,6 +30,7 @@ public:
         uint64_t id = 0;
         uint32_t width = 0, height = 0; // work size (see WorkSize); the planes are padded beyond it
         uint32_t nextWidth = 0, nextHeight = 0; // size the next job most likely has (0: this one's)
+        float timestep = 0.5f;          // when the in-between is: 0 = A, 1 = B, 0.5 = halfway
         std::vector<uint16_t> a, b;     // 3 planes: red, green, blue (0..1), black in the padding
     };
     struct Result {
@@ -57,13 +59,18 @@ public:
     // Half the work size also ran at load time (FrameGen uses it for very fast camera turns).
     bool HalfSizeOk() const { return halfOk_.load(); }
 
-    // Queues a job. A queued job that has not started yet is replaced (it is no longer needed).
+    // Queues a job. Queued jobs that have not started yet are replaced (they are no longer needed).
     // `job` gets an old job back, whose memory the next one can reuse.
     void Submit(Job& job);
+    // Queues a job after those already waiting, none replaced (several in-betweens of the same two
+    // pictures, "Fluidité max"). When kQueue jobs already wait, the oldest is dropped: it would come
+    // too late anyway.
+    void Queue(Job& job);
     // Takes the result for this job id, waiting at most maxWaitMs for it. False when it is not there in
-    // time (the caller then shows the real picture instead of this in-between). What `out` held before
-    // is given back to the engine, which reuses its memory.
+    // time (the caller then shows another picture instead of this in-between). What `out` held before
+    // is given back to the engine, which reuses its memory. The last kQueue results are kept until taken.
     bool Take(uint64_t id, Result& out, double maxWaitMs);
+    static constexpr int kQueue = 3;
 
     // Tools only, before Start(): loads <dir>\flownet.param and flownet.bin instead of the network
     // embedded in PassView.exe, with the plane padding that model needs (32, 64 or 128).
@@ -83,6 +90,8 @@ public:
 private:
     void Run(std::string preferredGpu);
     void Fail(const std::string& reason);
+    void Push(Job& job, bool replace);
+    int FindResult(uint64_t id) const; // index in results_, or -1 (mutex_ held)
 
     std::thread thread_;
     std::atomic<State> state_{State::Off};
@@ -95,10 +104,10 @@ private:
 
     mutable std::mutex mutex_;
     std::condition_variable cv_;
-    bool hasJob_ = false;
-    Job job_;
-    bool hasResult_ = false;
-    Result result_;
+    std::array<Job, kQueue> jobs_;          // waiting, oldest first; then spare ones (their memory)
+    int jobCount_ = 0;
+    std::array<Result, kQueue> results_;    // done, not taken yet (hasResult_)
+    std::array<bool, kQueue> hasResult_{};
     std::string description_;
 };
 
