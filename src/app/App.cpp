@@ -37,10 +37,12 @@ constexpr double kSaveDelayMs = 500.0;
 // change does not turn it off.
 constexpr double kKeepAwakeGraceMs = 60000.0;
 // VSync catch-up (App::NoteVsyncWait): after kCatchUpStreak frames in a row (half a second) that
-// waited for the screen long enough, one frame is not presented (App::Tick).
+// waited for the screen long enough, one frame is not presented (App::Tick): the next one whose picture
+// is the one already on screen (a copy: nothing changes), or any after kCatchUpGrace more frames.
 constexpr double kQueuedMs = 6.0; // shorter waits are left alone (the next frames would miss their refresh)
 constexpr int kCatchUpStreak = 30;
 constexpr int kCatchUpMaxStreak = 960; // when skipping did not help: doubled each time, up to ~16 s
+constexpr int kCatchUpGrace = 180;     // 3 s
 
 std::mutex g_saveMutex;
 
@@ -196,7 +198,7 @@ bool App::InitGraphics()
     if (!frameGen_.Init(renderer_.Device(), renderer_.Context()))
         log::Warn("Images générées: initialisation GPU impossible, option sans effet");
     frameGen_.SetDeferredStore(true); // AfterPresent() below, right after every Present
-    renderer_.SetSignatureEnabled(settings_.frameGen);
+    renderer_.SetSignatureEnabled(settings_.frameGen || settings_.vsync);
     UpdateRife();
     if (!camera_.InitGpu(renderer_.Device(), renderer_.Context()))
         log::Warn("Caméra virtuelle: initialisation GPU impossible, OBS affichera « Pas de signal »");
@@ -499,7 +501,8 @@ void App::UpdateAudio(const PipelineStatus& status)
 void App::SetFrameGen(bool on)
 {
     settings_.frameGen = on;
-    renderer_.SetSignatureEnabled(on);
+    renderer_.SetSignatureEnabled(on || settings_.vsync);
+    shownSig_.Clear();
     frameGen_.Reset();
     displaySrv_.Reset();
     stats_.Reset(); // the latency changes: start the measurement again
@@ -570,6 +573,8 @@ void App::WatchPrecision()
         if (++precisionGoodWindows_ >= kGoodWindows) precisionRetryMs_ = 0;
     }
 }
+
+bool App::CatchUpForced() const { return queuedStreak_ >= catchUpAfter_ + kCatchUpGrace; }
 
 void App::NoteVsyncWait(double waitedMs, double frameMs, bool keepOne)
 {
@@ -680,13 +685,20 @@ void App::Tick(bool force)
     bool slotReady = false;
     bool skipPresent = false;
     int64_t slotQpc = 0;
-    if (!settings_.vsync) queuedStreak_ = 0;
-    if (!settings_.vsync || !settings_.frameGen || resizePending_) {
-        const bool tryCatchUp = settings_.vsync && newFrame && !resizePending_ && CatchUpDue();
-        if (tryCatchUp && !renderer_.WaitForFrameSlot(0)) skipPresent = true;
-        else if (!tryCatchUp) renderer_.WaitForFrameSlot(100);
-        slotQpc = time::Now();
-        slotReady = true;
+    const bool paced = settings_.vsync && settings_.frameGen && !resizePending_; // the wait comes in step 4
+    bool catchUpLater = false; // VSync catch-up due: decided in step 4, once this frame's picture is known
+    if (!settings_.vsync) {
+        queuedStreak_ = 0;
+        shownSig_.Clear();
+    }
+    if (!paced) {
+        if (settings_.vsync && newFrame && !resizePending_ && CatchUpDue()) {
+            catchUpLater = true;
+        } else {
+            renderer_.WaitForFrameSlot(100);
+            slotQpc = time::Now();
+            slotReady = true;
+        }
     }
 
     if (resizePending_) {
@@ -698,6 +710,7 @@ void App::Tick(bool force)
 
     // 3. Upload + YUV→RGB on the GPU.
     renderer_.SetColorRange(settings_.colorRange);
+    renderer_.SetSignatureEnabled(settings_.frameGen || settings_.vsync); // copies are spotted for both
     FrameTiming ft;
     bool submitted = false;
     int64_t frameReady = 0; // this frame's arrival (decoded, for MJPEG)
@@ -716,6 +729,7 @@ void App::Tick(bool force)
     // Frame generation: picks what goes on screen (real picture, held picture or computed one).
     bool countFrame = newFrame && submitted;
     bool inBetweenDue = false;
+    bool repeat = false; // this frame's picture is the one already on screen (or on its way there)
     auto useFrameGen = [&](const FrameGen::Output& fg) {
         displaySrv_ = fg.srv;
         countFrame = fg.showsReal;
@@ -727,12 +741,18 @@ void App::Tick(bool force)
         }
     };
     if (settings_.frameGen && newFrame && submitted) {
-        frameGen_.SetPacedByDisplay(!slotReady);
+        frameGen_.SetPacedByDisplay(paced);
         frameGen_.SetCompressedSource(status.mode.format == PixelFormat::MJPEG);
         const FrameGen::Output fg = frameGen_.Process(renderer_.FrameTexture(), renderer_.FrameSrv(), renderer_.FrameWidth(),
             renderer_.FrameHeight(), renderer_.Signature(), ft);
         inBetweenDue = fg.inBetweenDue;
+        repeat = fg.repeat;
         if (!inBetweenDue) useFrameGen(fg);
+    } else if (settings_.vsync && newFrame && submitted) {
+        // A copy of the picture presented last (a game at 30 images/s sends each picture twice)?
+        const FrameSignature& sig = renderer_.Signature();
+        const float limit = status.mode.format == PixelFormat::MJPEG ? Cadence::kMaxLimit : Cadence::kMinLimitRaw;
+        repeat = sig.Valid() && shownSig_.Valid() && PictureChange(sig, shownSig_) <= limit;
     }
     // The sound waits for the picture while generated frames hold it back (two capture frames).
     // Nothing otherwise.
@@ -748,14 +768,21 @@ void App::Tick(bool force)
     }
 
     // 4. Draw video, then the UI on top (nothing at all when the controls are hidden).
-    if (!slotReady) {
+    if (catchUpLater) {
+        // VSync catch-up (step 2): not presented if the screen is still busy and the picture is the one
+        // already on screen, so nothing changes on screen; any picture after a long wait for such a frame.
+        if (!renderer_.WaitForFrameSlot(0) && (repeat || CatchUpForced())) skipPresent = true;
+        else renderer_.WaitForFrameSlot(100);
+        slotQpc = time::Now();
+        slotReady = true;
+    } else if (!slotReady) {
         // VSync on, generated pictures. While the screen is awaited, RIFE starts as soon as its
         // input is back from the GPU; the picture shown now never waits for that input (if the
         // screen is ready first, RIFE starts after Present, as without VSync).
         const bool slotWasFree = renderer_.WaitForFrameSlot(0);
         slotReady = slotWasFree;
-        if (!slotWasFree && newFrame && submitted && !inBetweenDue && CatchUpDue()) {
-            skipPresent = true; // VSync catch-up, as in step 2 (an in-between due is never skipped)
+        if (!slotWasFree && newFrame && submitted && !inBetweenDue && (repeat ? CatchUpDue() : CatchUpForced())) {
+            skipPresent = true; // VSync catch-up, as above (an in-between due is never skipped)
         } else {
             const int64_t giveUp = time::Now() + time::FromMs(100);
             while (!slotReady) {
@@ -788,12 +815,15 @@ void App::Tick(bool force)
         renderer_.EndFrame(); // closes the GPU timer of the upload
         queuedStreak_ = 0;
         catchUpCheck_ = true;
+        if (repeat) ++catchUpsHidden_;
         if (++catchUps_ <= 5 || catchUps_ % 50 == 0)
-            log::Info("VSync : une image non affichée pour vider la file d'attente de l'écran ({} fois)", catchUps_);
+            log::Info("VSync : une image non affichée pour vider la file d'attente de l'écran ({} fois, dont {} sans effet "
+                      "visible : la même image était déjà à l'écran)", catchUps_, catchUpsHidden_);
         frameGen_.AfterPresent();
         submitCamera();
         return;
     }
+    if (!settings_.frameGen && settings_.vsync && newFrame && submitted) shownSig_ = renderer_.Signature();
     if (settings_.vsync && newFrame && submitted && slotQpc) {
         const double fps = status.mode.Fps();
         NoteVsyncWait(time::ToMs(slotQpc - frameReady), fps > 1.0 ? 1000.0 / fps : 1000.0 / 60.0,
@@ -938,8 +968,8 @@ void App::LogSummary()
     log::Info("Intervalle         : {}", fmt(stats_.PresentInterval(n)));
     log::Info("Arrivée -> écran   : {}  (statistiques DXGI)", fmt(display_.ArrivalToScreen()));
     log::Info("Écran              : {} images suivies | {} rafraîchissement(s) répété(s) | {} image(s) jamais montrée(s) en entier"
-              " | VSync : {} image(s) non affichée(s) pour vider la file d'attente",
-        display_.Pictures(), display_.Repeats(), display_.Skipped(), catchUps_);
+              " | VSync : {} image(s) non affichée(s) pour vider la file d'attente, dont {} sans effet visible",
+        display_.Pictures(), display_.Repeats(), display_.Skipped(), catchUps_, catchUpsHidden_);
     if (settings_.frameGen)
         log::Info("Images générées    : {} | dont RIFE: {} | RIFE en retard (image réelle montrée): {} | RIFE: {:.1f} ms par image | précision {}",
             frameGen_.Generated(), frameGen_.RifeFrames(), frameGen_.RifeLate(), rife_.AverageMs(),

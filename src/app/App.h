@@ -51,6 +51,7 @@ private:
     void WatchPrecision();
     void NoteVsyncWait(double waitedMs, double frameMs, bool keepOne);
     bool CatchUpDue() const { return queuedStreak_ >= catchUpAfter_; }
+    bool CatchUpForced() const; // due for a while: no longer waits for a frame repeating the picture on screen
     // Virtual camera registration runs in a helper process, on a worker thread.
     void StartCameraJob(bool install, bool machine, bool silent);
     void PollCameraJob();
@@ -96,6 +97,8 @@ private:
     int catchUpAfter_ = 30;     // ...needed before one is skipped (doubles when a skip did not help)
     bool catchUpCheck_ = false; // a frame was just skipped: did it help?
     uint64_t catchUps_ = 0;
+    uint64_t catchUpsHidden_ = 0; // ...of which skipped a picture already on screen (nothing changed)
+    FrameSignature shownSig_;     // VSync without generated pictures: the picture presented last
 
     CameraOutput camera_;
     CameraInstallInfo cameraInstall_;

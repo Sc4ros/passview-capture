@@ -109,6 +109,7 @@ void FrameGen::Reset()
 {
     prev_ = pending_ = -1;
     cadence_.Reset();
+    frameId_ = shownId_ = 0;
     generating_ = false;
     pairRife_ = false;
     midShown_ = false;
@@ -182,6 +183,7 @@ void FrameGen::StoreFrame(int slot, ID3D11Texture2D* frame, const FrameSignature
     s.signature = sig;
     s.timing = timing;
     s.low.clear();
+    s.id = ++pictureIds_;
     if (deferStore_ && shrink && pacedByDisplay_) {
         // Queued now, ahead of the picture drawn on screen: RIFE's input is then back from the GPU
         // while the screen is awaited (TryFlush). If the downscale cannot run, no RIFE job starts
@@ -394,10 +396,34 @@ bool FrameGen::FinishRife(const Slot& a, const Slot& b, double waitMs)
 FrameGen::Output FrameGen::Process(ID3D11Texture2D* frame, ID3D11ShaderResourceView* frameSrv, uint32_t width,
     uint32_t height, const FrameSignature& signature, const FrameTiming& timing)
 {
+    Output out = ProcessFrame(frame, frameSrv, width, height, signature, timing);
+    if (!out.inBetweenDue) NoteShown(out, frameSrv);
+    return out;
+}
+
+void FrameGen::NoteShown(Output& out, ID3D11ShaderResourceView* frameSrv)
+{
+    uint64_t id = 0;
+    if (out.generated) {
+        id = ++pictureIds_;
+    } else if (out.srv == frameSrv) {
+        id = frameId_;
+    } else {
+        for (const Slot& s : slots_)
+            if (out.srv == s.colorSrv.Get()) id = s.id;
+    }
+    out.repeat = id != 0 && id == shownId_;
+    shownId_ = id;
+}
+
+FrameGen::Output FrameGen::ProcessFrame(ID3D11Texture2D* frame, ID3D11ShaderResourceView* frameSrv, uint32_t width,
+    uint32_t height, const FrameSignature& signature, const FrameTiming& timing)
+{
     Output out;
     out.srv = frameSrv;
     out.showsReal = true;
     out.timing = timing;
+    frameId_ = 0; // unknown until the frame is compared with the stored pictures
     if (!device_ || !frame || !EnsureSize(width, height)) return out;
     if (deferred_.queued) {
         FlushStore(); // AfterPresent() was skipped: the readback is still due (lowStaging_ is reused below)
@@ -411,6 +437,7 @@ FrameGen::Output FrameGen::Process(ID3D11Texture2D* frame, ID3D11ShaderResourceV
     const int latest = pending_ >= 0 ? pending_ : prev_;
     const float change = latest >= 0 && signature.Valid() ? PictureChange(signature, slots_[latest].signature) : 1e6f;
     const bool duplicate = cadence_.IsCopy(change);
+    frameId_ = duplicate && latest >= 0 ? slots_[latest].id : 0;
     if (duplicate) copyChangeMax_ = std::max(copyChangeMax_, change);
     else newChangeMin_ = std::min(newChangeMin_, change);
     const Cadence::Event event = cadence_.Add(duplicate, change);
@@ -469,6 +496,7 @@ FrameGen::Output FrameGen::Process(ID3D11Texture2D* frame, ID3D11ShaderResourceV
     // A new picture.
     const int slot = FreeSlot();
     StoreFrame(slot, frame, signature, timing, generating_);
+    frameId_ = slots_[slot].id;
     // (Stored later when deferred: RIFE then starts in AfterPresent, and if the downscale fails there,
     // no job is started and the real picture is shown instead of the in-between.)
     const bool rifePair = generating_ && (deferStore_ || !slots_[slot].low.empty());
@@ -520,13 +548,18 @@ FrameGen::Output FrameGen::FinishInBetween(ID3D11ShaderResourceView* frameSrv, c
     out.srv = frameSrv;
     out.showsReal = true;
     out.timing = timing;
-    if (prev_ < 0 || pending_ < 0) return out; // reset meanwhile
+    if (prev_ < 0 || pending_ < 0) { // reset meanwhile
+        frameId_ = 0;
+        NoteShown(out, frameSrv);
+        return out;
+    }
     if (FinishRife(slots_[prev_], slots_[pending_], waitMs)) {
         ++rifeFrames_;
         ++generated_;
         out.srv = outSrv_.Get();
         out.generated = true;
         out.showsReal = false;
+        NoteShown(out, frameSrv);
         return out;
     }
     ++rifeLate_; // RIFE late: the real picture now, without an in-between (as in Process)
@@ -534,6 +567,7 @@ FrameGen::Output FrameGen::FinishInBetween(ID3D11ShaderResourceView* frameSrv, c
     out.timing = slots_[pending_].timing;
     prev_ = pending_;
     pending_ = -1;
+    NoteShown(out, frameSrv);
     return out;
 }
 

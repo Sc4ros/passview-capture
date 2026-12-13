@@ -38,6 +38,9 @@ public:
         bool showsReal = false;                  // a real picture reaches the screen now...
         FrameTiming timing;                      // ...and this is its timing (for the F3 stats)
         bool inBetweenDue = false;               // paced by the screen: the rest comes from FinishInBetween()
+        // The same picture as the one given last time (a copy, a held picture): not presenting it
+        // changes nothing on screen (VSync catch-up).
+        bool repeat = false;
     };
 
     FrameGen() = default;
@@ -112,8 +115,13 @@ private:
         FrameSignature signature;
         FrameTiming timing;
         std::vector<uint16_t> low; // RIFE work-size copy (fp16 planes, see RifeEngine::Job), while generating
+        uint64_t id = 0;           // which picture it holds (see NoteShown)
     };
 
+    Output ProcessFrame(ID3D11Texture2D* frame, ID3D11ShaderResourceView* frameSrv, uint32_t width, uint32_t height,
+        const FrameSignature& signature, const FrameTiming& timing);
+    // Sets out.repeat: is out.srv the picture given last time? frameSrv: the captured frame as it is.
+    void NoteShown(Output& out, ID3D11ShaderResourceView* frameSrv);
     bool EnsureSize(uint32_t width, uint32_t height);
     int FreeSlot() const;
     void StoreFrame(int slot, ID3D11Texture2D* frame, const FrameSignature& sig, const FrameTiming& timing, bool shrink = false);
@@ -183,6 +191,9 @@ private:
     // Copies and new pictures since generation last switched (for the log): how much they changed.
     float copyChangeMax_ = 0, newChangeMin_ = 1e6f;
     uint64_t generated_ = 0;
+    // Picture ids (Slot::id; each generated picture gets a new one): the captured frame's picture (its own,
+    // or the one it is a copy of) and the last picture given.
+    uint64_t pictureIds_ = 0, frameId_ = 0, shownId_ = 0;
     Tuning tuning_;
 };
 
