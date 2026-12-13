@@ -579,7 +579,7 @@ void App::LogMinute(const PipelineStatus& status)
     const int64_t now = time::Now();
     const MinuteLog m{now, pipeline_.CapturedFrames(), pipeline_.DroppedFrames(), frameGen_.Generated(), frameGen_.RifeFrames(),
         frameGen_.RifeLate(), frameGen_.Starts(), catchUps_, catchUpsHidden_, fgFrames_, fgActiveFrames_, display_.ScreenCount(),
-        display_.ScreenSumMs()};
+        frameGen_.FastPairs(), display_.ScreenSumMs()};
     const MinuteLog& o = minuteLog_;
     // A new start: no video, first call, or a counter started again from zero (statistics reset).
     if (status.state != PipelineState::Streaming || !o.qpc || m.captured < o.captured || m.dropped < o.dropped ||
@@ -605,6 +605,7 @@ void App::LogMinute(const PipelineStatus& status)
             100.0 * double(m.fgActive - o.fgActive) / double(m.fgFrames - o.fgFrames), m.starts - o.starts, m.generated - o.generated,
             late, pairs ? 100.0 * double(late) / double(pairs) : 0.0, rife_.AverageMs(),
             settings_.frameGenHighPrecision && !precisionFallback_ ? "Haute" : "Normale");
+        if (m.fast > o.fast) line += std::format(", dont {} en caméra très rapide (RIFE en demi-taille)", m.fast - o.fast);
     }
     log::Info("{}", line);
     minuteLog_ = m;
@@ -1016,6 +1017,7 @@ void App::LogSummary()
     if (settings_.frameGen) {
         log::Info("RIFE démarré après : {}  (arrivée de la nouvelle image -> RIFE l'a)", fmt(frameGen_.RifeStartDelay()));
         log::Info("Attente de RIFE    : {}", fmt(frameGen_.RifeWaited()));
+        log::Info("Caméra très rapide : {} image(s) calculée(s) en demi-taille", frameGen_.FastPairs());
         log::Info("RIFE prêt          : {}  (après l'arrivée de l'image avec laquelle il est montré ; négatif = avant)",
             fmt(frameGen_.RifeReady()));
         log::Info("Juste à temps      : {} image(s) calculée(s) prête(s) moins d'1 ms avant leur image, ou en retard",

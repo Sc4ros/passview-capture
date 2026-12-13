@@ -28,6 +28,7 @@ public:
     struct Job {
         uint64_t id = 0;
         uint32_t width = 0, height = 0; // work size (see WorkSize); the planes are padded beyond it
+        uint32_t nextWidth = 0, nextHeight = 0; // size the next job most likely has (0: this one's)
         std::vector<uint16_t> a, b;     // 3 planes: red, green, blue (0..1), black in the padding
     };
     struct Result {
@@ -53,6 +54,8 @@ public:
     bool Ready() const { return state_.load() == State::Ready; }
     std::string Description() const; // GPU name when ready, reason when it failed
     float AverageMs() const { return averageMs_.load(); }
+    // Half the work size also ran at load time (FrameGen uses it for very fast camera turns).
+    bool HalfSizeOk() const { return halfOk_.load(); }
 
     // Queues a job. A queued job that has not started yet is replaced (it is no longer needed).
     // `job` gets an old job back, whose memory the next one can reuse.
@@ -85,6 +88,7 @@ private:
     std::atomic<State> state_{State::Off};
     std::atomic<bool> stop_{false};
     std::atomic<float> averageMs_{0.0f};
+    std::atomic<bool> halfOk_{false};
     std::atomic<uint32_t> maxWidth_{960};
     std::atomic<uint32_t> padding_{32};
     std::string modelDir_; // tools only: model files instead of the embedded network

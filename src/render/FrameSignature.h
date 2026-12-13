@@ -28,4 +28,10 @@ void ComputeSignature(const uint8_t* luma, int64_t pitch, uint32_t pixelStride, 
 // Returns a huge value when the two signatures are not comparable.
 float PictureChange(const FrameSignature& a, const FrameSignature& b);
 
+// How far the whole scene slid from a to b (a camera turning), in pixels of the picture: the shift
+// that best lines the two signatures up, searched in steps of 4 blocks (32 pixels) up to a third of
+// the width and a quarter of the height. 0 when no shift clearly does (still picture, objects moving
+// over a still scene, scene cut) or when the signatures are not comparable.
+float GlobalShift(const FrameSignature& a, const FrameSignature& b);
+
 } // namespace pv

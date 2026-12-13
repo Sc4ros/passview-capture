@@ -73,7 +73,7 @@ private:
     struct MinuteLog {
         int64_t qpc = 0;
         uint64_t captured = 0, dropped = 0, generated = 0, rifeMade = 0, late = 0, starts = 0, catchUps = 0, hidden = 0;
-        uint64_t fgFrames = 0, fgActive = 0, screenCount = 0;
+        uint64_t fgFrames = 0, fgActive = 0, screenCount = 0, fast = 0;
         double screenSumMs = 0;
     } minuteLog_;
     uint64_t fgFrames_ = 0, fgActiveFrames_ = 0; // frames seen with generated frames on, and while they were made

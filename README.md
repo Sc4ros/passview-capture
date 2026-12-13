@@ -166,6 +166,10 @@ elle, Affichage l'indique et les images passent telles quelles. Si une image cal
   les petits objets et les mouvements fins sont plus justes, sans latence en plus, mais la carte
   graphique travaille ≈ 20 % de plus (≈ 15 ms au lieu de 13 sur une RX 9060 XT). Si elle est
   trop occupée, PassView passe en Normale une minute, puis réessaie la Haute tout seul.
+- **Caméra très rapide** : quand tout le décor glisse de plus de ≈ 250 pixels d'une image du jeu à
+  la suivante (un demi-tour express), RIFE calcule cette image à mi-taille (480 × 270), où il suit
+  ces grands mouvements. Avant, l'image se déchirait (mesuré sur une photo qui défile : 8 % de
+  pixels faux à 320 pixels par image, 49 % à 480 ; maintenant 3 % et 12 %). En dessous, rien ne change.
 - Les changements de plan sont détectés : pas de mélange entre deux scènes.
 - Marche aussi avec les cartes qui envoient du MJPEG (images compressées).
 - Limites : autour des objets très rapides ou qui en cachent d'autres, de petits halos peuvent
@@ -306,6 +310,10 @@ not ready in time is replaced by the real one (never a wait).
   objects and fine motion more right, with no extra latency, but the GPU works ≈ 20% more (≈ 15 ms
   instead of 13 on an RX 9060 XT). When the GPU is too busy, PassView uses Normale for a minute,
   then tries Haute again by itself.
+- **Very fast camera**: when the whole scene slides more than ≈ 250 pixels from one game picture to
+  the next (a very quick turn), RIFE computes that picture at half size (480 × 270), where it
+  follows such large motion. Before, the picture tore apart (measured on a sliding photo: 8% wrong
+  pixels at 320 pixels a picture, 49% at 480; now 3% and 12%). Below that, nothing changes.
 - **Sound follows the picture**: while pictures are computed, the card's sound is delayed by the same
   33 ms, and undelayed again in standby. The change is eased in (the sound plays 2% slower or
   faster for 1-2 s): no gap, no skip.

@@ -1,5 +1,8 @@
 #include "render/FrameGen.h"
 
+#include <immintrin.h>
+#include <intrin.h>
+
 #include <algorithm>
 #include <cstring>
 #include <string>
@@ -18,6 +21,50 @@ namespace {
 
 // When a frame is ready to be shown: its arrival, or its decoding (MJPEG).
 int64_t DueQpc(const FrameTiming& t) { return std::max(t.tArrival, t.tDecoded); }
+
+// Half-size pictures for RIFE are made by the CPU with F16C (every x64 CPU since 2012-2013).
+bool HasF16c()
+{
+    int r[4]{};
+    __cpuid(r, 1);
+    const bool f16c = (r[2] & (1 << 29)) != 0, avx = (r[2] & (1 << 28)) != 0, osxsave = (r[2] & (1 << 27)) != 0;
+    return f16c && avx && osxsave && (_xgetbv(0) & 6) == 6;
+}
+const bool kF16c = HasF16c();
+
+// RIFE's input (3 fp16 planes of sw x sh, the picture in their top-left lw x lh) at half size, into
+// dst (planes of dw x dh, the picture in hw x hh, black around it, as RIFE wants): 2x2 averages.
+void HalvePlanes(const uint16_t* src, uint32_t sw, uint32_t sh, uint32_t lw, uint32_t lh, uint16_t* dst, uint32_t dw,
+    uint32_t dh, uint32_t hw, uint32_t hh)
+{
+    auto toFloat = [](uint16_t h) { return _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128(h))); };
+    auto toHalf = [](float f) { return static_cast<uint16_t>(_mm_extract_epi16(_mm_cvtps_ph(_mm_set_ss(f), 0), 0)); };
+    const __m128 quarter = _mm_set1_ps(0.25f);
+    for (uint32_t c = 0; c < 3; ++c) {
+        const uint16_t* s = src + size_t(c) * sw * sh;
+        uint16_t* d = dst + size_t(c) * dw * dh;
+        for (uint32_t y = 0; y < dh; ++y) {
+            uint16_t* row = d + size_t(y) * dw;
+            std::fill_n(row, dw, uint16_t{0});
+            if (y >= hh) continue;
+            const uint16_t* r0 = s + size_t(std::min(2 * y, lh - 1)) * sw;
+            const uint16_t* r1 = s + size_t(std::min(2 * y + 1, lh - 1)) * sw;
+            uint32_t x = 0;
+            for (; x + 4 <= hw && 2 * x + 8 <= lw; x += 4) {
+                const __m128 a0 = _mm_cvtph_ps(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(r0 + 2 * x)));
+                const __m128 a1 = _mm_cvtph_ps(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(r0 + 2 * x + 4)));
+                const __m128 b0 = _mm_cvtph_ps(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(r1 + 2 * x)));
+                const __m128 b1 = _mm_cvtph_ps(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(r1 + 2 * x + 4)));
+                const __m128 v = _mm_mul_ps(_mm_hadd_ps(_mm_add_ps(a0, b0), _mm_add_ps(a1, b1)), quarter);
+                _mm_storel_epi64(reinterpret_cast<__m128i*>(row + x), _mm_cvtps_ph(v, 0));
+            }
+            for (; x < hw; ++x) {
+                const uint32_t x0 = std::min(2 * x, lw - 1), x1 = std::min(2 * x + 1, lw - 1);
+                row[x] = toHalf(0.25f * (toFloat(r0[x0]) + toFloat(r0[x1]) + toFloat(r1[x0]) + toFloat(r1[x1])));
+            }
+        }
+    }
+}
 
 struct RifeParams {
     float outSize[2];
@@ -258,7 +305,12 @@ bool FrameGen::EnsureRifeSize()
     lowUav_.Reset();
     flowSrv_.Reset();
     maskSrv_.Reset();
+    flowTexHalf_.Reset();
+    maskTexHalf_.Reset();
+    flowSrvHalf_.Reset();
+    maskSrvHalf_.Reset();
     lowW_ = lowH_ = 0;
+    halfW_ = halfH_ = 0;
     lowForW_ = width_;
     lowForH_ = height_;
     lowFailed_ = true;
@@ -274,6 +326,16 @@ bool FrameGen::EnsureRifeSize()
     td.Usage = D3D11_USAGE_STAGING;
     td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     if (FAILED(PV_LOG_IF_FAILED(device_->CreateTexture2D(&td, nullptr, &lowStaging_)))) return false;
+    // RIFE's answers at half that size (very fast camera turns, see StartRife).
+    const uint32_t hw = (w + 1) / 2, hh = (h + 1) / 2;
+    if (kF16c && hw >= 64 && hh >= 64 &&
+        MakeTexture(device_, rife_->Padded(hw), rife_->Padded(hh) * 4, DXGI_FORMAT_R16_FLOAT, D3D11_BIND_SHADER_RESOURCE,
+            flowTexHalf_, &flowSrvHalf_, nullptr) &&
+        MakeTexture(device_, rife_->Padded(hw), rife_->Padded(hh), DXGI_FORMAT_R16_FLOAT, D3D11_BIND_SHADER_RESOURCE,
+            maskTexHalf_, &maskSrvHalf_, nullptr)) {
+        halfW_ = hw;
+        halfH_ = hh;
+    }
     lowW_ = w;
     lowH_ = h;
     lowFailed_ = false;
@@ -281,21 +343,25 @@ bool FrameGen::EnsureRifeSize()
     return true;
 }
 
-void FrameGen::SetRifeParams()
+void FrameGen::SetRifeParams(uint32_t lw, uint32_t lh)
 {
+    if (!lw || !lh) {
+        lw = lowW_;
+        lh = lowH_;
+    }
     RifeParams p{};
     p.outSize[0] = static_cast<float>(width_);
     p.outSize[1] = static_cast<float>(height_);
     p.invOutSize[0] = 1.0f / p.outSize[0];
     p.invOutSize[1] = 1.0f / p.outSize[1];
-    p.lowSize[0] = static_cast<float>(lowW_);
-    p.lowSize[1] = static_cast<float>(lowH_);
+    p.lowSize[0] = static_cast<float>(lw);
+    p.lowSize[1] = static_cast<float>(lh);
     p.invLowSize[0] = 1.0f / p.lowSize[0];
     p.invLowSize[1] = 1.0f / p.lowSize[1];
     p.flowScale[0] = p.outSize[0] / p.lowSize[0];
     p.flowScale[1] = p.outSize[1] / p.lowSize[1];
-    p.padSize[0] = static_cast<float>(rife_->Padded(lowW_));
-    p.padSize[1] = static_cast<float>(rife_->Padded(lowH_));
+    p.padSize[0] = static_cast<float>(rife_->Padded(lw));
+    p.padSize[1] = static_cast<float>(rife_->Padded(lh));
     D3D11_MAPPED_SUBRESOURCE m{};
     if (SUCCEEDED(context_->Map(rifeParams_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
         std::memcpy(m.pData, &p, sizeof p);
@@ -347,10 +413,30 @@ void FrameGen::StartRife(int a, int b)
     RifeEngine::Job& job = rifeJob_;
     job.id = jobId_ = nextJobId_++;
     if (slots_[b].timing.tArrival) rifeStartDelay_.Add(time::ToMs(time::Now() - slots_[b].timing.tArrival));
-    job.width = lowW_;
-    job.height = lowH_;
-    job.a = slots_[a].low;
-    job.b = slots_[b].low;
+    // The whole scene sliding very far (a camera turning very fast): half the work size.
+    jobHalf_ = halfW_ && rife_->HalfSizeOk() &&
+               GlobalShift(slots_[a].signature, slots_[b].signature) * float(lowW_) / float(width_) >= tuning_.fastWorkShift;
+    if (jobHalf_) {
+        const uint32_t sw = rife_->Padded(lowW_), sh = rife_->Padded(lowH_);
+        const uint32_t dw = rife_->Padded(halfW_), dh = rife_->Padded(halfH_);
+        job.width = halfW_;
+        job.height = halfH_;
+        job.nextWidth = lowW_; // the usual size: RIFE gets ready for it again right after
+        job.nextHeight = lowH_;
+        job.a.resize(size_t(dw) * dh * 3);
+        job.b.resize(job.a.size());
+        HalvePlanes(slots_[a].low.data(), sw, sh, lowW_, lowH_, job.a.data(), dw, dh, halfW_, halfH_);
+        HalvePlanes(slots_[b].low.data(), sw, sh, lowW_, lowH_, job.b.data(), dw, dh, halfW_, halfH_);
+        if (++fastPairs_ == 1)
+            log::Info("Images générées: caméra très rapide, RIFE calcule ces images en {}x{} (il y suit mieux les grands "
+                      "mouvements)", halfW_, halfH_);
+    } else {
+        job.width = lowW_;
+        job.height = lowH_;
+        job.nextWidth = job.nextHeight = 0;
+        job.a = slots_[a].low;
+        job.b = slots_[b].low;
+    }
     rife_->Submit(job);
 }
 
@@ -358,11 +444,12 @@ bool FrameGen::FinishRife(const Slot& a, const Slot& b, double waitMs, int64_t d
 {
     RifeEngine::Result& r = rifeResult_;
     if (!rife_ || !jobId_) return false;
-    const uint32_t pw = rife_->Padded(lowW_), ph = rife_->Padded(lowH_);
+    const uint32_t lw = jobHalf_ ? halfW_ : lowW_, lh = jobHalf_ ? halfH_ : lowH_;
+    const uint32_t pw = rife_->Padded(lw), ph = rife_->Padded(lh);
     const int64_t t0 = time::Now();
     const bool taken = rife_->Take(jobId_, r, waitMs);
     rifeWaited_.Add(time::ToMs(time::Now() - t0));
-    if (!taken || r.width != lowW_ || r.height != lowH_ ||
+    if (!taken || r.width != lw || r.height != lh ||
         r.flow.size() != size_t(pw) * ph * 4 || r.mask.size() != size_t(pw) * ph)
         return false;
     if (dueQpc && r.doneQpc) {
@@ -370,8 +457,10 @@ bool FrameGen::FinishRife(const Slot& a, const Slot& b, double waitMs, int64_t d
         rifeReady_.Add(ready);
         if (ready > -1.0) ++rifeTight_;
     }
-    context_->UpdateSubresource(flowTex_.Get(), 0, nullptr, r.flow.data(), pw * 2, 0);
-    context_->UpdateSubresource(maskTex_.Get(), 0, nullptr, r.mask.data(), pw * 2, 0);
+    ID3D11ShaderResourceView* flowSrv = (jobHalf_ ? flowSrvHalf_ : flowSrv_).Get();
+    ID3D11ShaderResourceView* maskSrv = (jobHalf_ ? maskSrvHalf_ : maskSrv_).Get();
+    context_->UpdateSubresource((jobHalf_ ? flowTexHalf_ : flowTex_).Get(), 0, nullptr, r.flow.data(), pw * 2, 0);
+    context_->UpdateSubresource((jobHalf_ ? maskTexHalf_ : maskTex_).Get(), 0, nullptr, r.mask.data(), pw * 2, 0);
     if (overlayClear_) {
         const float zero[4]{};
         for (auto& v : overlayUav_) context_->ClearUnorderedAccessViewFloat(v.Get(), zero);
@@ -379,9 +468,8 @@ bool FrameGen::FinishRife(const Slot& a, const Slot& b, double waitMs, int64_t d
     }
     // Still text/HUD sureness with this pair (previous values -> the other texture), then the picture.
     const int next = 1 - overlayCur_;
-    SetRifeParams();
-    ID3D11ShaderResourceView* srvs[5] = {a.colorSrv.Get(), b.colorSrv.Get(), flowSrv_.Get(), maskSrv_.Get(),
-        overlaySrv_[overlayCur_].Get()};
+    SetRifeParams(lw, lh);
+    ID3D11ShaderResourceView* srvs[5] = {a.colorSrv.Get(), b.colorSrv.Get(), flowSrv, maskSrv, overlaySrv_[overlayCur_].Get()};
     context_->CSSetShaderResources(0, 5, srvs);
     ID3D11UnorderedAccessView* overlayOut = overlayUav_[next].Get();
     context_->CSSetUnorderedAccessViews(2, 1, &overlayOut, nullptr);
@@ -581,12 +669,13 @@ FrameGen::Output FrameGen::FinishInBetween(ID3D11ShaderResourceView* frameSrv, c
     return out;
 }
 
-ID3D11ShaderResourceView* FrameGen::InterpolateRifeForTest(ID3D11Texture2D* a, ID3D11Texture2D* b, uint32_t width, uint32_t height)
+ID3D11ShaderResourceView* FrameGen::InterpolateRifeForTest(ID3D11Texture2D* a, ID3D11Texture2D* b, uint32_t width, uint32_t height,
+    const FrameSignature* sigA, const FrameSignature* sigB)
 {
     if (!device_ || !rife_ || !rife_->Ready() || !EnsureSize(width, height) || !EnsureRifeSize()) return nullptr;
     const FrameTiming t{};
-    StoreFrame(0, a, {}, t, true);
-    StoreFrame(1, b, {}, t, true);
+    StoreFrame(0, a, sigA ? *sigA : FrameSignature{}, t, true);
+    StoreFrame(1, b, sigB ? *sigB : FrameSignature{}, t, true);
     StartRife(0, 1);
     const bool ok = FinishRife(slots_[0], slots_[1], 10000.0);
     Reset();

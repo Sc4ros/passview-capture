@@ -72,10 +72,19 @@ bool LoadImage(const wchar_t* path, Image& img)
     return true;
 }
 
+// Coordinates beyond the photo mirror back into it, so a fast pan never runs out of picture.
+float Mirror(float v, float last)
+{
+    const float period = 2.0f * last;
+    v = std::fmod(v, period);
+    if (v < 0.0f) v += period;
+    return v > last ? period - v : v;
+}
+
 void Bilinear(const Image& img, float x, float y, float out[3])
 {
-    x = std::clamp(x, 0.0f, float(img.w - 1.001f));
-    y = std::clamp(y, 0.0f, float(img.h - 1.001f));
+    x = Mirror(x, float(img.w - 1.001f));
+    y = Mirror(y, float(img.h - 1.001f));
     const int x0 = int(x), y0 = int(y);
     const float fx = x - x0, fy = y - y0;
     const float *a = img.At(x0, y0), *b = img.At(x0 + 1, y0), *c = img.At(x0, y0 + 1), *d = img.At(x0 + 1, y0 + 1);
@@ -263,6 +272,7 @@ bool LoadPpm(const std::string& path, std::vector<uint8_t>& rgba, int& w, int& h
 std::string g_modelDir;
 uint32_t g_pad = 32, g_work = 960;
 std::string g_outName = "generated.ppm"; // pair mode: out=<file name>
+float g_fastShift = 125.0f;              // fastShift=<work px> (FrameGen::Tuning::fastWorkShift; 0 = always half, 1e9 = never)
 
 // Loads RIFE and waits for it (fgtest only: PassView never waits).
 bool StartRife(pv::RifeEngine& rife)
@@ -306,13 +316,20 @@ int PairMain(const wchar_t* dirW)
     pv::RifeEngine rife;
     if (!StartRife(rife)) return 1;
     fg.SetRife(&rife);
+    fg.TuningParams().fastWorkShift = g_fastShift;
+    const pv::FrameSignature sa = Signature(a), sb = Signature(b);
+    LARGE_INTEGER sf, s0, s1;
+    QueryPerformanceFrequency(&sf);
+    QueryPerformanceCounter(&s0);
+    const float shift = pv::GlobalShift(sa, sb);
+    QueryPerformanceCounter(&s1);
     ID3D11ShaderResourceView* out = nullptr;
     double ms = 0;
     for (int i = 0; i < 8; ++i) { // the first runs at a new size are slower: time the last 4
         LARGE_INTEGER f, t0, t1;
         QueryPerformanceFrequency(&f);
         QueryPerformanceCounter(&t0);
-        out = fg.InterpolateRifeForTest(gpu.frame.Get(), second.Get(), W, H);
+        out = fg.InterpolateRifeForTest(gpu.frame.Get(), second.Get(), W, H, &sa, &sb);
         if (!out) return 1;
         gpu.Read(out);
         QueryPerformanceCounter(&t1);
@@ -322,6 +339,8 @@ int PairMain(const wchar_t* dirW)
     SavePpm(base + g_outName, shown);
     std::vector<uint8_t> truth;
     int wt = 0, ht = 0;
+    std::printf("glissement de la scene : %.0f px (mesure en %.3f ms)%s\n", shift,
+        double(s1.QuadPart - s0.QuadPart) * 1000.0 / double(sf.QuadPart), fg.FastPairs() ? ", RIFE en demi-taille" : "");
     if (LoadPpm(base + "truth.ppm", truth, wt, ht) && wt == W && ht == H)
         std::printf("%s : PSNR %.2f dB, %.1f ms (reduction + RIFE + dessin)\n", g_outName.c_str(), Psnr(shown, truth), ms);
     else
@@ -517,28 +536,39 @@ int CadenceMain()
 
 // fgtest bench [work=<width>] : RIFE's time per picture at a 30 images/s game's pace (the GPU rests
 // between two pictures, as in real use, so its clocks are the real ones).
+int g_benchMix = 0; // bench mix=N: every Nth picture at half the work size (as FrameGen in a very fast camera turn)
+
 int BenchMain()
 {
     pv::RifeEngine rife;
     if (!StartRife(rife)) return 1;
     uint32_t w = 0, h = 0;
     rife.WorkSize(1920, 1080, w, h);
-    const size_t n = size_t(rife.Padded(w)) * rife.Padded(h) * 3;
-    pv::RifeEngine::Job job;
-    job.width = w;
-    job.height = h;
-    job.a.resize(n);
-    job.b.resize(n);
-    for (size_t i = 0; i < n; ++i) {
-        job.a[i] = static_cast<uint16_t>(0x3000 + (i * 2654435761u >> 22)); // half floats, 0.1 .. 0.5
-        job.b[i] = static_cast<uint16_t>(0x3000 + ((i + 3) * 2654435761u >> 22));
-    }
-    std::vector<double> ms;
+    auto makeJob = [&](uint32_t jw, uint32_t jh) {
+        const size_t n = size_t(rife.Padded(jw)) * rife.Padded(jh) * 3;
+        pv::RifeEngine::Job job;
+        job.width = jw;
+        job.height = jh;
+        job.a.resize(n);
+        job.b.resize(n);
+        for (size_t i = 0; i < n; ++i) {
+            job.a[i] = static_cast<uint16_t>(0x3000 + (i * 2654435761u >> 22)); // half floats, 0.1 .. 0.5
+            job.b[i] = static_cast<uint16_t>(0x3000 + ((i + 3) * 2654435761u >> 22));
+        }
+        return job;
+    };
+    const pv::RifeEngine::Job job = makeJob(w, h);
+    pv::RifeEngine::Job halfJob = makeJob((w + 1) / 2, (h + 1) / 2);
+    halfJob.nextWidth = w;
+    halfJob.nextHeight = h;
+    std::vector<double> ms, msHalf, msAfterHalf;
+    bool lastHalf = false;
     pv::RifeEngine::Job j;
     pv::RifeEngine::Result r;
     for (int i = 0; i < 180; ++i) {
         const ULONGLONG t0 = GetTickCount64();
-        j = job;
+        const bool half = g_benchMix > 0 && i % g_benchMix == g_benchMix - 1;
+        j = half ? halfJob : job;
         j.id = i + 1;
         LARGE_INTEGER f, a, b;
         QueryPerformanceFrequency(&f);
@@ -547,16 +577,28 @@ int BenchMain()
         if (!rife.Take(i + 1, r, 1000.0)) return 1;
         QueryPerformanceCounter(&b);
         if (i >= 30) {
-            ms.push_back(double(b.QuadPart - a.QuadPart) * 1000.0 / double(f.QuadPart));
+            const double t = double(b.QuadPart - a.QuadPart) * 1000.0 / double(f.QuadPart);
+            (half ? msHalf : lastHalf ? msAfterHalf : ms).push_back(t);
         }
+        lastHalf = half;
         const ULONGLONG spent = GetTickCount64() - t0;
         if (spent < 33) Sleep(static_cast<DWORD>(33 - spent));
     }
     double sum = 0;
     for (double v : ms) sum += v;
     std::sort(ms.begin(), ms.end());
-    std::printf("RIFE %ux%d : moy %.1f ms, mediane %.1f, 95 %% sous %.1f, max %.1f\n", w, int(h), sum / ms.size(),
-        ms[ms.size() / 2], ms[ms.size() * 95 / 100], ms.back());
+    if (!ms.empty())
+        std::printf("RIFE %ux%d : moy %.1f ms, mediane %.1f, 95 %% sous %.1f, max %.1f\n", w, int(h), sum / ms.size(),
+            ms[ms.size() / 2], ms[ms.size() * 95 / 100], ms.back());
+    auto show = [](const char* what, std::vector<double>& v) {
+        if (v.empty()) return;
+        double s = 0;
+        for (double x : v) s += x;
+        std::sort(v.begin(), v.end());
+        std::printf("%s : moy %.1f ms, max %.1f (%zu images)\n", what, s / v.size(), v.back(), v.size());
+    };
+    show("  en demi-taille", msHalf);
+    show("  juste apres une demi-taille", msAfterHalf);
     return 0;
 }
 
@@ -674,6 +716,8 @@ int wmain(int argc, wchar_t** argv)
         else if (a.rfind("pad=", 0) == 0) g_pad = static_cast<uint32_t>(std::atoi(a.c_str() + 4));
         else if (a.rfind("work=", 0) == 0) g_work = static_cast<uint32_t>(std::atoi(a.c_str() + 5));
         else if (a.rfind("out=", 0) == 0) g_outName = a.substr(4);
+        else if (a.rfind("fastShift=", 0) == 0) g_fastShift = static_cast<float>(std::atof(a.c_str() + 10));
+        else if (a.rfind("mix=", 0) == 0) g_benchMix = std::atoi(a.c_str() + 4);
     }
     if (argc >= 3 && !wcscmp(argv[1], L"pair")) return PairMain(argv[2]);
     if (argc >= 2 && !wcscmp(argv[1], L"cadence")) return CadenceMain();
@@ -724,6 +768,7 @@ int wmain(int argc, wchar_t** argv)
     if (!StartRife(rife)) return 1;
     fg.SetRife(&rife);
     fg.TuningParams().rifeWaitMs = g_rifeWait; // default: no real time here, always wait for RIFE
+    fg.TuningParams().fastWorkShift = g_fastShift;
 
     // GPU timing of one interpolation.
     ComPtr<ID3D11Query> qd, q0, q1;

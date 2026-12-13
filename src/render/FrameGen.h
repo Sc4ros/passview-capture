@@ -89,6 +89,8 @@ public:
     // average, 1.7 ms after for the slowest 1 %: the picture ahead is still needed.)
     uint64_t RifeTight() const { return rifeTight_; }
     StatSummary RifeReady() const { return rifeReady_.Summary(); } // RIFE done, ms after that frame arrived
+    // In-betweens of a very fast camera turn, computed at half the work size (see StartRife).
+    uint64_t FastPairs() const { return fastPairs_; }
     // How long after a new picture's arrival RIFE got it, and how long in-betweens waited for RIFE.
     StatSummary RifeStartDelay() const { return rifeStartDelay_.Summary(); }
     StatSummary RifeWaited() const { return rifeWaited_.Summary(); }
@@ -103,6 +105,12 @@ public:
         // so RIFE may take this long without delaying anything. (When the screen was ready at once,
         // rifeWaitMs as above.)
         float rifeWaitVsyncMs = 11.0f;
+        // The scene sliding at least this far between two game pictures (in RIFE work-size pixels:
+        // 250 picture pixels at 1080p in Normale, 220 in Haute): RIFE works at half its size for that
+        // in-between. At its full size RIFE tears such pictures apart (wrong pixels on photos sliding
+        // 320 / 480 pixels: 8 % / 49 %, at half size 3 % / 12 %); below about 250 pixels the full size
+        // is the more accurate.
+        float fastWorkShift = 125.0f;
     };
     Tuning& TuningParams() { return tuning_; }
 
@@ -112,7 +120,8 @@ public:
     uint64_t Starts() const { return starts_; } // how many times generation switched on
 
     // For the test tool: the RIFE in-between of two frames (waits for the engine). Null on failure.
-    ID3D11ShaderResourceView* InterpolateRifeForTest(ID3D11Texture2D* a, ID3D11Texture2D* b, uint32_t width, uint32_t height);
+    ID3D11ShaderResourceView* InterpolateRifeForTest(ID3D11Texture2D* a, ID3D11Texture2D* b, uint32_t width, uint32_t height,
+        const FrameSignature* sigA = nullptr, const FrameSignature* sigB = nullptr);
 
 private:
     struct Slot {
@@ -143,7 +152,7 @@ private:
     // Waits for RIFE, then draws into outSrv_. dueQpc: arrival of the frame the in-between is shown
     // with (0 = unknown), to see how early RIFE was done.
     bool FinishRife(const Slot& a, const Slot& b, double waitMs, int64_t dueQpc = 0);
-    void SetRifeParams();
+    void SetRifeParams(uint32_t lw = 0, uint32_t lh = 0); // lw x lh: RIFE's answer size (0: the work size)
 
     ID3D11Device* device_ = nullptr;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
@@ -162,12 +171,15 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> lowTex_, lowStaging_, flowTex_, maskTex_;
     Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> lowUav_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> flowSrv_, maskSrv_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> flowTexHalf_, maskTexHalf_; // the same at half the work size
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> flowSrvHalf_, maskSrvHalf_;
     // Still text/HUD detection (Rife.hlsl): per-pixel sureness, read from one, written to the other.
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> overlaySrv_[2];
     Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> overlayUav_[2];
     int overlayCur_ = 0;          // the one holding the latest values
     bool overlayClear_ = true;    // forget them before the next in-between (Reset, new size)
     uint32_t lowW_ = 0, lowH_ = 0;        // RIFE work size of the current picture size (0 = not ready)
+    uint32_t halfW_ = 0, halfH_ = 0;      // half that, for very fast camera turns (0 = not available)
     uint32_t lowForW_ = 0, lowForH_ = 0;  // picture size those resources were made for
     uint32_t lowWantW_ = 0, lowWantH_ = 0; // work size asked for then (RifeEngine::WorkSize)
     bool lowFailed_ = false;
@@ -175,6 +187,8 @@ private:
     bool pairRife_ = false;               // the pending pair is computed by RIFE
     bool midShown_ = false;               // the in-between of (prev_, pending_) was shown (or skipped)
     uint64_t jobId_ = 0;                  // RIFE job of the pending pair
+    bool jobHalf_ = false;                // ...computed at half the work size
+    uint64_t fastPairs_ = 0;
     uint64_t nextJobId_ = 1;
     RifeEngine::Job rifeJob_;             // kept only for their memory, reused from one pair to the next
     RifeEngine::Result rifeResult_;

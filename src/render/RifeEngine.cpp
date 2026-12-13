@@ -364,6 +364,15 @@ void RifeEngine::Run(std::string preferredGpu)
             const auto t1 = std::chrono::steady_clock::now();
             if (ok) ok = infer(warm, r);
             const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t1).count();
+            if (ok) { // half that size too (FrameGen, very fast camera turns)
+                Job half;
+                half.width = (warm.width + 1) / 2;
+                half.height = (warm.height + 1) / 2;
+                half.a.assign(size_t(Padded(half.width)) * Padded(half.height) * 3, 0);
+                half.b = half.a;
+                halfOk_ = infer(half, r);
+                if (!halfOk_) log::Warn("RIFE: la demi-taille ({}x{}) ne s'exécute pas", half.width, half.height);
+            }
             if (!ok) {
                 prepared.reset();
                 net.clear();
@@ -389,9 +398,9 @@ void RifeEngine::Run(std::string preferredGpu)
         Job job;
         Result r;
         for (;;) {
-            // Ahead of the next picture (same size as the last one, most likely).
+            // Ahead of the next picture (same size as the last one, unless the job said otherwise).
             if (!prepared) {
-                uint32_t w = job.width, h = job.height;
+                uint32_t w = job.nextWidth ? job.nextWidth : job.width, h = job.nextWidth ? job.nextHeight : job.height;
                 if (!w) WorkSize(1920, 1080, w, h);
                 prepare(static_cast<int>(Padded(w)), static_cast<int>(Padded(h)));
             }

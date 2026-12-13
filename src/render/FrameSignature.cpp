@@ -1,6 +1,8 @@
 #include "render/FrameSignature.h"
 
+#include <cmath>
 #include <cstdlib>
+#include <vector>
 
 namespace pv {
 
@@ -47,6 +49,55 @@ float PictureChange(const FrameSignature& a, const FrameSignature& b)
         }
     }
     return static_cast<float>(second) / 16.0f; // 16 samples per block
+}
+
+float GlobalShift(const FrameSignature& a, const FrameSignature& b)
+{
+    if (!a.Valid() || a.cols != b.cols || a.rows != b.rows || a.sums.size() != b.sums.size()) return 0.0f;
+    constexpr int kCell = 4; // blocks per cell side: 32 pixels
+    const int cw = static_cast<int>(a.cols) / kCell, ch = static_cast<int>(a.rows) / kCell;
+    if (cw < 8 || ch < 8) return 0.0f;
+    std::vector<int> ca(size_t(cw) * ch), cb(ca.size());
+    for (int y = 0; y < ch; ++y) {
+        for (int x = 0; x < cw; ++x) {
+            int sa = 0, sb = 0;
+            for (int j = 0; j < kCell; ++j) {
+                const size_t row = size_t(y * kCell + j) * a.cols + size_t(x) * kCell;
+                for (int i = 0; i < kCell; ++i) {
+                    sa += a.sums[row + i];
+                    sb += b.sums[row + i];
+                }
+            }
+            ca[size_t(y) * cw + x] = sa;
+            cb[size_t(y) * cw + x] = sb;
+        }
+    }
+    // b(x + dx, y + dy) against a(x, y), mean difference over the part both pictures show.
+    const int maxDx = cw / 3, maxDy = ch / 4;
+    double best = 1e300, still = 0.0;
+    int bestDx = 0, bestDy = 0;
+    for (int dy = -maxDy; dy <= maxDy; ++dy) {
+        for (int dx = -maxDx; dx <= maxDx; ++dx) {
+            const int x0 = dx < 0 ? -dx : 0, x1 = dx > 0 ? cw - dx : cw;
+            const int y0 = dy < 0 ? -dy : 0, y1 = dy > 0 ? ch - dy : ch;
+            int64_t sad = 0;
+            for (int y = y0; y < y1; ++y) {
+                const int* pa = &ca[size_t(y) * cw];
+                const int* pb = &cb[size_t(y + dy) * cw + dx];
+                for (int x = x0; x < x1; ++x) sad += std::abs(pa[x] - pb[x]);
+            }
+            const double mean = double(sad) / double((x1 - x0) * (y1 - y0));
+            if (dx == 0 && dy == 0) still = mean;
+            if (mean < best) {
+                best = mean;
+                bestDx = dx;
+                bestDy = dy;
+            }
+        }
+    }
+    // A clear slide: lines the pictures up at least twice as well as no shift at all.
+    if (best * 2.0 > still) return 0.0f;
+    return std::hypot(float(bestDx), float(bestDy)) * float(kCell * 8);
 }
 
 } // namespace pv
