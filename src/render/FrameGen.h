@@ -83,6 +83,12 @@ public:
     void SetRife(RifeEngine* engine);
     uint64_t RifeFrames() const { return rifeFrames_; } // in-between pictures made by RIFE
     uint64_t RifeLate() const { return rifeLate_; }     // ...and those where RIFE was late (real picture shown)
+    // ...and those RIFE finished less than 1 ms before the frame they are shown with arrived, or late:
+    // with VSync, had no picture been waiting ahead for the screen, such an in-between could have missed
+    // its refresh. (Measured on an RX 9060 XT in Normale, GPU otherwise idle: done 0.3 ms before on
+    // average, 1.7 ms after for the slowest 1 %: the picture ahead is still needed.)
+    uint64_t RifeTight() const { return rifeTight_; }
+    StatSummary RifeReady() const { return rifeReady_.Summary(); } // RIFE done, ms after that frame arrived
     // How long after a new picture's arrival RIFE got it, and how long in-betweens waited for RIFE.
     StatSummary RifeStartDelay() const { return rifeStartDelay_.Summary(); }
     StatSummary RifeWaited() const { return rifeWaited_.Summary(); }
@@ -134,7 +140,9 @@ private:
     bool QueueShrink(Slot& s);            // GPU downscale of s into lowStaging_
     int ReadShrunk(Slot& s, bool wait);   // lowStaging_ -> s.low: 1 done, 0 failed, -1 not ready yet
     void StartRife(int a, int b);         // queues the in-between of slots a and b on the RIFE thread
-    bool FinishRife(const Slot& a, const Slot& b, double waitMs); // waits for RIFE, then draws into outSrv_
+    // Waits for RIFE, then draws into outSrv_. dueQpc: arrival of the frame the in-between is shown
+    // with (0 = unknown), to see how early RIFE was done.
+    bool FinishRife(const Slot& a, const Slot& b, double waitMs, int64_t dueQpc = 0);
     void SetRifeParams();
 
     ID3D11Device* device_ = nullptr;
@@ -170,8 +178,8 @@ private:
     uint64_t nextJobId_ = 1;
     RifeEngine::Job rifeJob_;             // kept only for their memory, reused from one pair to the next
     RifeEngine::Result rifeResult_;
-    uint64_t rifeFrames_ = 0, rifeLate_ = 0;
-    SampleStats rifeStartDelay_, rifeWaited_;
+    uint64_t rifeFrames_ = 0, rifeLate_ = 0, rifeTight_ = 0;
+    SampleStats rifeStartDelay_, rifeWaited_, rifeReady_;
 
     struct DeferredStore {
         int slot = -1;                    // slot waiting for its picture (-1 = none)

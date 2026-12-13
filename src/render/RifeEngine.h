@@ -36,6 +36,7 @@ public:
         std::vector<uint16_t> flow; // 4 planes: offset into A (x, then y), into B (x, then y), in work-size pixels
         std::vector<uint16_t> mask; // 1 plane: weight of A before the sigmoid (FrameGen's shader applies it)
         float ms = 0;               // time spent on the GPU thread
+        int64_t doneQpc = 0;        // when it was done (time::Now())
     };
 
     RifeEngine() = default;

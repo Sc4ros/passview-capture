@@ -21,6 +21,7 @@
 #include "app/resource.h"
 #include "util/Log.h"
 #include "util/Threading.h"
+#include "util/Time.h"
 
 namespace pv {
 namespace {
@@ -407,6 +408,7 @@ void RifeEngine::Run(std::string preferredGpu)
                 continue;
             }
             r.ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - s).count();
+            r.doneQpc = time::Now();
             averageMs_ = averageMs_.load() * 0.9f + r.ms * 0.1f;
             {
                 std::lock_guard lock(mutex_);

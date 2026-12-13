@@ -1016,6 +1016,10 @@ void App::LogSummary()
     if (settings_.frameGen) {
         log::Info("RIFE démarré après : {}  (arrivée de la nouvelle image -> RIFE l'a)", fmt(frameGen_.RifeStartDelay()));
         log::Info("Attente de RIFE    : {}", fmt(frameGen_.RifeWaited()));
+        log::Info("RIFE prêt          : {}  (après l'arrivée de l'image avec laquelle il est montré ; négatif = avant)",
+            fmt(frameGen_.RifeReady()));
+        log::Info("Juste à temps      : {} image(s) calculée(s) prête(s) moins d'1 ms avant leur image, ou en retard",
+            frameGen_.RifeTight());
     }
 }
 

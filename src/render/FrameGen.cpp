@@ -16,6 +16,9 @@ using Microsoft::WRL::ComPtr;
 namespace pv {
 namespace {
 
+// When a frame is ready to be shown: its arrival, or its decoding (MJPEG).
+int64_t DueQpc(const FrameTiming& t) { return std::max(t.tArrival, t.tDecoded); }
+
 struct RifeParams {
     float outSize[2];
     float invOutSize[2];
@@ -351,7 +354,7 @@ void FrameGen::StartRife(int a, int b)
     rife_->Submit(job);
 }
 
-bool FrameGen::FinishRife(const Slot& a, const Slot& b, double waitMs)
+bool FrameGen::FinishRife(const Slot& a, const Slot& b, double waitMs, int64_t dueQpc)
 {
     RifeEngine::Result& r = rifeResult_;
     if (!rife_ || !jobId_) return false;
@@ -362,6 +365,11 @@ bool FrameGen::FinishRife(const Slot& a, const Slot& b, double waitMs)
     if (!taken || r.width != lowW_ || r.height != lowH_ ||
         r.flow.size() != size_t(pw) * ph * 4 || r.mask.size() != size_t(pw) * ph)
         return false;
+    if (dueQpc && r.doneQpc) {
+        const double ready = time::ToMs(r.doneQpc - dueQpc); // < 0: done before the frame arrived
+        rifeReady_.Add(ready);
+        if (ready > -1.0) ++rifeTight_;
+    }
     context_->UpdateSubresource(flowTex_.Get(), 0, nullptr, r.flow.data(), pw * 2, 0);
     context_->UpdateSubresource(maskTex_.Get(), 0, nullptr, r.mask.data(), pw * 2, 0);
     if (overlayClear_) {
@@ -475,12 +483,13 @@ FrameGen::Output FrameGen::ProcessFrame(ID3D11Texture2D* frame, ID3D11ShaderReso
                 out.inBetweenDue = true; // RIFE is awaited once the screen is ready (FinishInBetween)
                 return out;
             }
-            if (FinishRife(slots_[prev_], slots_[pending_], tuning_.rifeWaitMs)) {
+            if (FinishRife(slots_[prev_], slots_[pending_], tuning_.rifeWaitMs, DueQpc(timing))) {
                 ++rifeFrames_;
                 showGenerated();
                 return out;
             }
             ++rifeLate_; // RIFE late: the real picture now, without an in-between (below)
+            ++rifeTight_;
         }
         if (pending_ >= 0) { // the real picture whose in-between was shown last time
             showSlot(pending_);
@@ -553,7 +562,7 @@ FrameGen::Output FrameGen::FinishInBetween(ID3D11ShaderResourceView* frameSrv, c
         NoteShown(out, frameSrv);
         return out;
     }
-    if (FinishRife(slots_[prev_], slots_[pending_], waitMs)) {
+    if (FinishRife(slots_[prev_], slots_[pending_], waitMs, DueQpc(timing))) {
         ++rifeFrames_;
         ++generated_;
         out.srv = outSrv_.Get();
@@ -563,6 +572,7 @@ FrameGen::Output FrameGen::FinishInBetween(ID3D11ShaderResourceView* frameSrv, c
         return out;
     }
     ++rifeLate_; // RIFE late: the real picture now, without an in-between (as in Process)
+    ++rifeTight_;
     out.srv = slots_[pending_].colorSrv.Get();
     out.timing = slots_[pending_].timing;
     prev_ = pending_;
