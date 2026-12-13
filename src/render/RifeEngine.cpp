@@ -8,7 +8,9 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <sstream>
+#include <utility>
 
 #include "allocator.h"
 #include "command.h"
@@ -113,11 +115,11 @@ std::string RifeEngine::Description() const
     return description_;
 }
 
-void RifeEngine::Submit(Job job)
+void RifeEngine::Submit(Job& job)
 {
     {
         std::lock_guard lock(mutex_);
-        job_ = std::move(job);
+        std::swap(job_, job);
         hasJob_ = true;
     }
     cv_.notify_all();
@@ -132,7 +134,7 @@ bool RifeEngine::Take(uint64_t id, Result& out, double maxWaitMs)
         cv_.wait_for(lock, std::chrono::duration<double, std::milli>(maxWaitMs), [&] { return ready() || stop_.load(); });
         if (!ready()) return false;
     }
-    out = std::move(result_);
+    std::swap(out, result_);
     hasResult_ = false;
     return true;
 }
@@ -241,57 +243,94 @@ void RifeEngine::Run(std::string preferredGpu)
         opt.workspace_vkallocator = &blobAllocator;
         opt.staging_vkallocator = &stagingAllocator;
 
-        // One inference: two pictures in, flow + mask out, all in one GPU submission.
+        // One inference: two pictures in, flow + mask out, all in one GPU submission. Recording its
+        // ~300 GPU commands takes the CPU 2-3 ms, so it is done ahead, while waiting for the next
+        // pictures (Prepare); Infer then only has to copy them in and start the GPU.
+        struct Prepared {
+            int wp = 0, hp = 0; // plane size it was recorded for
+            std::unique_ptr<ncnn::VkCompute> cmd;
+            ncnn::VkMat staging[2]; // where the two pictures go (memory the CPU writes and the GPU reads)
+            ncnn::Mat outFlow, outMask;
+        };
+        std::unique_ptr<Prepared> prepared;
         const bool half = opt.use_fp16_storage || opt.use_fp16_packed; // ncnn turns these off on GPUs without fp16
         ncnn::Mat ts; // the "when" input: a plane of 0.5 (halfway between A and B), kept between pictures
-        auto infer = [&](const Job& job, Result& res) -> bool {
-            const int wp = static_cast<int>(Padded(job.width)), hp = static_cast<int>(Padded(job.height));
+        // The results land in the same memory every time rather than in freshly allocated pages.
+        ncnn::UnlockedPoolAllocator resultAllocator;
+        ncnn::Option optResult = opt;
+        optResult.blob_allocator = &resultAllocator;
+
+        auto prepare = [&](int wp, int hp) -> bool {
+            prepared.reset(); // first: gives its buffers back to the allocators
+            auto pr = std::make_unique<Prepared>();
             const size_t plane = size_t(wp) * hp;
-            if (job.a.size() != plane * 3 || job.b.size() != plane * 3) return false;
-            // The pictures already are what the network takes: planar, padded, fp16. With a padded width
-            // the planes follow each other with no gap, so ncnn can read them where they are.
-            ncnn::Mat in[2] = {ncnn::Mat(wp, hp, 3, const_cast<uint16_t*>(job.a.data()), 2u),
-                               ncnn::Mat(wp, hp, 3, const_cast<uint16_t*>(job.b.data()), 2u)};
-            if (in[0].cstep != plane) return false;
             if (ts.w != wp || ts.h != hp) {
                 ts.create(wp, hp, 1, static_cast<size_t>(half ? 2u : 4u));
+                if (ts.empty()) return false;
                 if (half) {
                     std::fill_n(static_cast<uint16_t*>(ts.data), plane, ncnn::float32_to_float16(0.5f));
                 } else {
                     ts.fill(0.5f);
                 }
             }
-            if (!half) { // a GPU without fp16 storage: the network wants plain floats
-                for (ncnn::Mat& m : in) {
+            pr->wp = wp;
+            pr->hp = hp;
+            pr->cmd = std::make_unique<ncnn::VkCompute>(vkdev);
+            ncnn::VkCompute& cmd = *pr->cmd;
+            ncnn::VkMat gIn[3], gFlow, gMask, gFlow1, gMask1;
+            // The pictures: what VkCompute::record_upload does, minus the copy of the pixels, done in
+            // infer() (conversion to the network's layout on the GPU, with a cast on integrated GPUs).
+            const int castTo = vkdev->info.type() == 0 ? 0 : half ? 2 : 1;
+            for (int i = 0; i < 2; ++i) {
+                ncnn::VkMat& st = pr->staging[i];
+                st.create(wp, hp, 3, static_cast<size_t>(half ? 2u : 4u), &stagingAllocator);
+                if (st.empty() || st.cstep != plane || !st.mapped_ptr()) return false;
+                st.data->access_flags = VK_ACCESS_HOST_WRITE_BIT;
+                st.data->stage_flags = VK_PIPELINE_STAGE_HOST_BIT;
+                vkdev->convert_packing(st, gIn[i], 1, castTo, cmd, opt);
+            }
+            cmd.record_upload(ts, gIn[2], opt);
+            ncnn::Extractor ex = net.create_extractor();
+            ex.set_blob_vkallocator(&blobAllocator);
+            ex.set_workspace_vkallocator(&blobAllocator);
+            ex.set_staging_vkallocator(&stagingAllocator);
+            ex.input("in0", gIn[0]);
+            ex.input("in1", gIn[1]);
+            ex.input("in2", gIn[2]);
+            if (ex.extract(flowBlob.c_str(), gFlow, cmd) != 0 || ex.extract(maskBlob.c_str(), gMask, cmd) != 0) return false;
+            // Back to one value per element (planar) on the GPU, then a plain copy: the results stay
+            // in the network's own format (fp16 on almost every GPU), with no conversion on the CPU.
+            vkdev->convert_packing(gFlow, gFlow1, 1, cmd, opt);
+            vkdev->convert_packing(gMask, gMask1, 1, cmd, opt);
+            cmd.record_clone(gFlow1, pr->outFlow, optResult);
+            cmd.record_clone(gMask1, pr->outMask, optResult);
+            prepared = std::move(pr);
+            return true;
+        };
+
+        auto infer = [&](const Job& job, Result& res) -> bool {
+            const int wp = static_cast<int>(Padded(job.width)), hp = static_cast<int>(Padded(job.height));
+            const size_t plane = size_t(wp) * hp;
+            if (job.a.size() != plane * 3 || job.b.size() != plane * 3) return false;
+            if ((!prepared || prepared->wp != wp || prepared->hp != hp) && !prepare(wp, hp)) return false;
+            const std::unique_ptr<Prepared> pr = std::move(prepared); // used once
+            // The pictures already are what the network takes: planar, padded, fp16.
+            const std::vector<uint16_t>* pictures[2] = {&job.a, &job.b};
+            for (int i = 0; i < 2; ++i) {
+                void* dst = pr->staging[i].mapped_ptr();
+                if (half) {
+                    std::memcpy(dst, pictures[i]->data(), plane * 3 * sizeof(uint16_t));
+                } else { // a GPU without fp16 storage: the network wants plain floats
+                    const ncnn::Mat m(wp, hp, 3, const_cast<uint16_t*>(pictures[i]->data()), 2u);
                     ncnn::Mat f;
                     ncnn::cast_float16_to_float32(m, f, opt);
-                    m = f;
+                    if (f.cstep != plane) return false;
+                    std::memcpy(dst, f.data, plane * 3 * sizeof(float));
                 }
+                stagingAllocator.flush(pr->staging[i].data);
             }
-            ncnn::Mat outFlow, outMask;
-            {
-                ncnn::VkCompute cmd(vkdev);
-                ncnn::VkMat gIn[3], gFlow, gMask, gFlow1, gMask1;
-                // record_upload converts to the network's layout on the GPU (and casts on integrated GPUs).
-                cmd.record_upload(in[0], gIn[0], opt);
-                cmd.record_upload(in[1], gIn[1], opt);
-                cmd.record_upload(ts, gIn[2], opt);
-                ncnn::Extractor ex = net.create_extractor();
-                ex.set_blob_vkallocator(&blobAllocator);
-                ex.set_workspace_vkallocator(&blobAllocator);
-                ex.set_staging_vkallocator(&stagingAllocator);
-                ex.input("in0", gIn[0]);
-                ex.input("in1", gIn[1]);
-                ex.input("in2", gIn[2]);
-                if (ex.extract(flowBlob.c_str(), gFlow, cmd) != 0 || ex.extract(maskBlob.c_str(), gMask, cmd) != 0) return false;
-                // Back to one value per element (planar) on the GPU, then a plain copy: the results stay
-                // in the network's own format (fp16 on almost every GPU), with no conversion on the CPU.
-                vkdev->convert_packing(gFlow, gFlow1, 1, cmd, opt);
-                vkdev->convert_packing(gMask, gMask1, 1, cmd, opt);
-                cmd.record_clone(gFlow1, outFlow, opt);
-                cmd.record_clone(gMask1, outMask, opt);
-                if (cmd.submit_and_wait() != 0) return false;
-            }
+            if (pr->cmd->submit_and_wait() != 0) return false;
+            ncnn::Mat outFlow = pr->outFlow, outMask = pr->outMask;
             if (outFlow.elempack != 1 || outMask.elempack != 1 || outFlow.w != wp || outFlow.h != hp || outFlow.c < 4 ||
                 outMask.w != wp || outMask.h != hp || outMask.c < 1)
                 return false;
@@ -325,6 +364,7 @@ void RifeEngine::Run(std::string preferredGpu)
             if (ok) ok = infer(warm, r);
             const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t1).count();
             if (!ok) {
+                prepared.reset();
                 net.clear();
                 blobAllocator.clear();
                 stagingAllocator.clear();
@@ -343,18 +383,25 @@ void RifeEngine::Run(std::string preferredGpu)
         }
         state_ = State::Ready;
 
-        // Job loop.
+        // Job loop. The job and the result are swapped with the caller's, never freed: their few
+        // megabytes are reused from one picture to the next.
+        Job job;
+        Result r;
         for (;;) {
-            Job job;
+            // Ahead of the next picture (same size as the last one, most likely).
+            if (!prepared) {
+                uint32_t w = job.width, h = job.height;
+                if (!w) WorkSize(1920, 1080, w, h);
+                prepare(static_cast<int>(Padded(w)), static_cast<int>(Padded(h)));
+            }
             {
                 std::unique_lock lock(mutex_);
                 cv_.wait(lock, [&] { return hasJob_ || stop_.load(); });
                 if (stop_) break;
-                job = std::move(job_);
+                std::swap(job, job_);
                 hasJob_ = false;
             }
             const auto s = std::chrono::steady_clock::now();
-            Result r;
             if (!infer(job, r)) {
                 log::Warn("RIFE: échec du calcul d'une image ({}x{})", job.width, job.height);
                 continue;
@@ -363,11 +410,12 @@ void RifeEngine::Run(std::string preferredGpu)
             averageMs_ = averageMs_.load() * 0.9f + r.ms * 0.1f;
             {
                 std::lock_guard lock(mutex_);
-                result_ = std::move(r);
+                std::swap(result_, r);
                 hasResult_ = true;
             }
             cv_.notify_all();
         }
+        prepared.reset();
         net.clear();
         blobAllocator.clear();
         stagingAllocator.clear();

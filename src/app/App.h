@@ -83,9 +83,12 @@ private:
 
     RifeEngine rife_; // before frameGen_: FrameGen only points to it
     FrameGen frameGen_;
-    bool precisionFallback_ = false;        // Haute asked, Normale used: the GPU did not keep up
+    bool precisionFallback_ = false;        // Haute asked, Normale used for a while: the GPU did not keep up
     uint64_t precisionFrom_ = 0;            // RIFE pairs (made + late) when the current watch window began
     uint64_t precisionLateFrom_ = 0;        // ...and the late ones among them
+    int64_t precisionRetryQpc_ = 0;         // when Haute gets another chance after a fallback
+    double precisionRetryMs_ = 0;           // how long the last fallback lasts (doubles each time)
+    int precisionGoodWindows_ = 0;          // good watch windows in a row in Haute
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> displaySrv_; // picture on screen (frame generation)
     // VSync: frames that keep waiting for the screen have pictures queued ahead of them. One frame is
     // then not presented: the queue empties and the next ones reach the screen a refresh sooner.

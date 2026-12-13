@@ -8,7 +8,6 @@
 #include "CSRifeDown.h"
 #include "CSRifeOverlay.h"
 #include "CSRifeWarp.h"
-#include "render/RifeEngine.h"
 #include "util/HResult.h"
 #include "util/Time.h"
 
@@ -340,19 +339,19 @@ int FrameGen::ReadShrunk(Slot& s, bool wait)
 void FrameGen::StartRife(int a, int b)
 {
     if (slots_[a].low.empty() || slots_[b].low.empty()) return; // a downscale failed: the real picture is shown
-    RifeEngine::Job job;
+    RifeEngine::Job& job = rifeJob_;
     job.id = jobId_ = nextJobId_++;
     if (slots_[b].timing.tArrival) rifeStartDelay_.Add(time::ToMs(time::Now() - slots_[b].timing.tArrival));
     job.width = lowW_;
     job.height = lowH_;
     job.a = slots_[a].low;
     job.b = slots_[b].low;
-    rife_->Submit(std::move(job));
+    rife_->Submit(job);
 }
 
 bool FrameGen::FinishRife(const Slot& a, const Slot& b, double waitMs)
 {
-    RifeEngine::Result r;
+    RifeEngine::Result& r = rifeResult_;
     if (!rife_ || !jobId_) return false;
     const uint32_t pw = rife_->Padded(lowW_), ph = rife_->Padded(lowH_);
     const int64_t t0 = time::Now();

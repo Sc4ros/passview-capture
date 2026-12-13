@@ -459,6 +459,7 @@ void App::ApplyUiActions(const ui::UiActions& a)
     if (a.frameGenToggled) SetFrameGen(settings_.frameGen);
     if (a.precisionChanged) {
         precisionFallback_ = false; // the user asks again: Haute gets another chance
+        precisionRetryMs_ = 0;
         ApplyPrecision();
     }
     if (a.audioChanged) audio_.Configure(MakeAudioConfig(pipeline_.Status()));
@@ -519,7 +520,10 @@ constexpr uint32_t kNormalWidth = 960;  // RIFE's work width: 960x540 for a 1080
 constexpr uint32_t kHighWidth = 1088;   // 1088x612: ~1.3x the pixels; 1280 measured too slow (21 ms)
 constexpr uint64_t kWatchSkip = 30;     // pairs ignored after a change (the first runs at a new size are slower)
 constexpr uint64_t kWatchPairs = 150;   // watch window: 5 s of a 30 images/s game
-constexpr uint64_t kWatchMaxLate = 8;   // more late in-betweens than this in a window (> 5 %): back to Normale
+constexpr uint64_t kWatchMaxLate = 8;   // more late in-betweens than this in a window (> 5 %): back to Normale...
+constexpr double kRetryFirstMs = 60000.0;  // ...for a minute, then Haute is tried again...
+constexpr double kRetryMaxMs = 600000.0;   // ...and twice as long each time it fails again (10 min at most)
+constexpr int kGoodWindows = 4;            // this many good windows in a row (20 s): the GPU does keep up
 } // namespace
 
 void App::ApplyPrecision()
@@ -529,12 +533,19 @@ void App::ApplyPrecision()
     precisionFrom_ = frameGen_.RifeFrames() + frameGen_.RifeLate() + kWatchSkip;
     precisionLateFrom_ = 0; // taken when the window really begins
     log::Info("Images générées: précision du mouvement {}{}", high ? "haute" : "normale",
-        settings_.frameGenHighPrecision && !high ? " (haute demandée, la carte graphique ne suivait pas)" : "");
+        settings_.frameGenHighPrecision && !high ? " (haute demandée, la carte graphique était trop occupée)" : "");
 }
 
 void App::WatchPrecision()
 {
-    if (!settings_.frameGenHighPrecision || precisionFallback_) return;
+    if (!settings_.frameGenHighPrecision) return;
+    if (precisionFallback_) {
+        // Something else was using the GPU (a recording starting, another program): it may be over.
+        if (time::Now() < precisionRetryQpc_) return;
+        precisionFallback_ = false;
+        ApplyPrecision();
+        return;
+    }
     const uint64_t late = frameGen_.RifeLate();
     const uint64_t pairs = frameGen_.RifeFrames() + late;
     if (pairs < precisionFrom_) return; // still skipping the first pairs after a change
@@ -543,14 +554,20 @@ void App::WatchPrecision()
     if (lateInWindow > kWatchMaxLate) {
         log::Warn("Images générées: {} images calculées en retard sur {} en précision haute", lateInWindow,
             pairs - precisionFrom_);
+        const bool first = precisionRetryMs_ == 0;
+        precisionRetryMs_ = first ? kRetryFirstMs : std::min(precisionRetryMs_ * 2.0, kRetryMaxMs);
+        precisionRetryQpc_ = time::Now() + time::FromMs(precisionRetryMs_);
+        precisionGoodWindows_ = 0;
         precisionFallback_ = true;
         ApplyPrecision();
-        ui_.ShowToast("Précision du mouvement : retour en Normale (la carte graphique ne suit pas en Haute)", ICON_FILM, 4.0f);
+        if (first)
+            ui_.ShowToast("Carte graphique très occupée : précision Normale, la Haute reviendra toute seule", ICON_FILM, 4.0f);
         return;
     }
     if (pairs - precisionFrom_ >= kWatchPairs) { // a good window: watch the next one
         precisionFrom_ = pairs;
         precisionLateFrom_ = late + 1;
+        if (++precisionGoodWindows_ >= kGoodWindows) precisionRetryMs_ = 0;
     }
 }
 
