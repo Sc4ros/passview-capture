@@ -154,6 +154,13 @@ std::vector<uint8_t> Render(const Image& bg, const Image& cut, float t, float cu
 
 int g_saveK = -1; // savek=N: save the picture generated between game frames N-1 and N
 float g_rifeWait = 2000.0f; // rifeWait=ms: how long to wait for RIFE (small = test the fallback)
+bool g_smooth = false; // smooth=1: "Fluidité max" (FrameGen::SetSmooth)
+int g_late = 0;        // late=N: every Nth game picture stays 3 capture frames instead of 2 (the game was late)
+bool g_vstep = false;  // vstep=1: the game draws each picture at the moment it is shown (a late picture's next
+                       // one has moved further), instead of one fixed step per picture
+int g_frames = 24;     // frames=N: game pictures in the 30 images/s sequence
+bool g_paced = false;  // paced=1: FrameGen driven as by PassView with VSync on (deferred storing, the in-between
+                       // finished after the wait for the screen, AfterPresent after each picture)
 double g_sigMs = 0;
 int g_sigCount = 0;
 
@@ -760,6 +767,11 @@ int wmain(int argc, wchar_t** argv)
         if (name == L"speed") g_speed = v;
         else if (name == L"savek") g_saveK = static_cast<int>(v);
         else if (name == L"rifeWait") g_rifeWait = v;
+        else if (name == L"smooth") g_smooth = v != 0;
+        else if (name == L"late") g_late = static_cast<int>(v);
+        else if (name == L"vstep") g_vstep = v != 0;
+        else if (name == L"frames") g_frames = std::max(4, static_cast<int>(v));
+        else if (name == L"paced") g_paced = v != 0;
         else continue;
         std::printf("reglage %ls = %g\n", name.c_str(), v);
     }
@@ -769,6 +781,9 @@ int wmain(int argc, wchar_t** argv)
     fg.SetRife(&rife);
     fg.TuningParams().rifeWaitMs = g_rifeWait; // default: no real time here, always wait for RIFE
     fg.TuningParams().fastWorkShift = g_fastShift;
+    fg.SetSmooth(g_smooth);
+    fg.SetDeferredStore(g_paced);
+    fg.SetPacedByDisplay(g_paced);
 
     // GPU timing of one interpolation.
     ComPtr<ID3D11Query> qd, q0, q1;
@@ -779,10 +794,16 @@ int wmain(int argc, wchar_t** argv)
     gpu.dev->CreateQuery(&d, &q1);
 
     // ---- 1. 30 fps game, every picture twice (+ a scene cut at game frame 16)
-    const int frames = 24;
+    const int frames = g_frames;
     const float cutAt = 16.0f;
-    std::printf("Sequence 30 i/s doublee (coupure de scene a l'image %d):\n  ", int(cutAt));
+    std::printf("Sequence 30 i/s doublee (coupure de scene a l'image %d)%s%s%s:\n  ", int(cutAt),
+        g_smooth ? ", fluidite max" : "", g_late > 0 ? ", une image sur N reste 3 trames" : "",
+        g_vstep ? ", le jeu avance selon le temps" : "");
     std::string pattern;
+    // Per game picture: the capture frame it arrived with, and the moment of the game it shows.
+    std::vector<double> arrival, posOf;
+    int held = 0, gen13 = 0;
+    double sum13 = 0;
     double sumGen = 0, sumRepeat = 0, sumFade = 0, sumHud = 0, worst = 99;
     int nGen = 0;
     // Text over the scene, measured once the generation has seen it a few pictures in a row.
@@ -795,19 +816,28 @@ int wmain(int argc, wchar_t** argv)
     int worstK = -1;
     uint64_t seq = 0;
     for (int k = 0; k < frames; ++k) {
-        const auto pic = Render(bg, cut, float(k), cutAt);
+        const int reps = g_late > 0 && k % g_late == g_late - 1 ? 3 : 2;
+        arrival.push_back(double(seq + 1));
+        posOf.push_back(g_vstep ? (arrival.back() - arrival.front()) / 2.0 : double(k));
+        const auto pic = Render(bg, cut, float(posOf.back()), cutAt);
         const auto sig = Signature(pic);
-        for (int rep = 0; rep < 2; ++rep) {
+        for (int rep = 0; rep < reps; ++rep) {
             gpu.Upload(pic);
             pv::FrameTiming t;
             t.seq = ++seq;
             t.tArrival = k; // game frame index, to check which picture is shown
             gpu.ctx->Begin(qd.Get());
             gpu.ctx->End(q0.Get());
-            const auto out = fg.Process(gpu.frame.Get(), gpu.frameSrv.Get(), W, H, sig, t);
+            auto out = fg.Process(gpu.frame.Get(), gpu.frameSrv.Get(), W, H, sig, t);
+            if (out.inBetweenDue) {
+                // As PassView while it waits for the screen: RIFE starts as soon as its input is back.
+                for (int i = 0; i < 100 && !fg.TryFlush(); ++i) Sleep(1);
+                out = fg.FinishInBetween(gpu.frameSrv.Get(), t, g_rifeWait);
+            }
             gpu.ctx->End(q1.Get());
             gpu.ctx->End(qd.Get());
             const auto shown = gpu.Read(out.srv);
+            fg.AfterPresent();
             if (out.generated) {
                 D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
                 UINT64 a = 0, b = 0;
@@ -818,21 +848,34 @@ int wmain(int argc, wchar_t** argv)
                     gpuMsTotal += double(b - a) * 1000.0 / double(dj.Frequency);
                     ++gpuSamples;
                 }
-                pattern += "G ";
-                const bool crossesCut = float(k - 1) < cutAt && float(k) >= cutAt;
+                // Its moment (capture frames), the two pictures around it, and where between them.
+                const double c = g_smooth ? fg.LastShownWhen() : k > 0 ? (arrival[k - 1] + arrival[k]) / 2.0 : arrival[0];
+                int ka = 0;
+                while (ka + 2 < int(arrival.size()) && arrival[ka + 1] <= c) ++ka;
+                const double frac = (c - arrival[ka]) / (arrival[ka + 1] - arrival[ka]);
+                const double truthPos = posOf[ka] + frac * (posOf[ka + 1] - posOf[ka]);
+                char label[16];
+                std::snprintf(label, sizeof label, "G%.2f ", frac);
+                pattern += label;
+                const bool crossesCut = posOf[ka] < cutAt && posOf[ka + 1] >= cutAt;
                 if (crossesCut) {
-                    std::printf("[coupure: PSNR vs image %d = %.1f dB] ", k, Psnr(shown, pic));
+                    std::printf("[coupure: PSNR vs image %d = %.1f dB] ", ka + 1, Psnr(shown, Render(bg, cut, float(posOf[ka + 1]), cutAt)));
                     continue;
                 }
-                const auto truth = Render(bg, cut, float(k) - 0.5f, cutAt);
-                const auto prev = Render(bg, cut, float(k - 1), cutAt);
-                const double g = Psnr(shown, truth), r = Psnr(prev, truth), f = Psnr(Blend(prev, pic), truth);
+                const auto truth = Render(bg, cut, float(truthPos), cutAt);
+                const auto prev = Render(bg, cut, float(posOf[ka]), cutAt);
+                const auto next = ka + 1 == k ? pic : Render(bg, cut, float(posOf[ka + 1]), cutAt);
+                const double g = Psnr(shown, truth), r = Psnr(prev, truth), f = Psnr(Blend(prev, next), truth);
                 const double hud = Psnr(shown, truth, 60, 50, 520, 170);
                 const double text = Psnr(shown, truth, kTextX0 - 4, kTextY0 - 4, kTextX1 + 4, kTextY1 + 4);
                 if (k >= kSettled) {
                     sumText += text;
                     worstText = std::min(worstText, text);
                     ++nText;
+                }
+                if (std::abs(frac - 0.5) > 0.01) {
+                    sum13 += g;
+                    ++gen13;
                 }
                 sumGen += g;
                 sumRepeat += r;
@@ -845,17 +888,21 @@ int wmain(int argc, wchar_t** argv)
                     SavePpm(base + "generated.ppm", shown);
                     SavePpm(base + "truth.ppm", truth);
                     SavePpm(base + "previous.ppm", prev);
-                    SavePpm(base + "next.ppm", pic);
-                    SavePpm(base + "crossfade.ppm", Blend(prev, pic));
-                    worstK = k;
+                    SavePpm(base + "next.ppm", next);
+                    SavePpm(base + "crossfade.ppm", Blend(prev, next));
+                    worstK = ka + 1;
                     saved = true;
                 }
             } else {
                 pattern += out.showsReal ? ("R" + std::to_string(out.timing.tArrival) + " ") : "= ";
+                if (out.repeat && fg.Active()) ++held;
             }
         }
     }
     std::printf("\n  Affichage : %s\n", pattern.c_str());
+    std::printf("  Images restees une fois de plus (a-coups) : %d (compteur FrameGen : %llu)\n", held,
+        static_cast<unsigned long long>(fg.Held()));
+    if (gen13) std::printf("  Images generees ailleurs qu'au milieu : %d, PSNR moyen %.2f dB\n", gen13, sum13 / gen13);
     if (nGen) {
         std::printf("  Images generees : %d, PSNR moyen %.2f dB (pire %.2f)\n", nGen, sumGen / nGen, worst);
         std::printf("  Sans generation (image repetee) : %.2f dB | fondu simple : %.2f dB\n", sumRepeat / nGen, sumFade / nGen);

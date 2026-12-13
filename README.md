@@ -166,6 +166,11 @@ elle, Affichage l'indique et les images passent telles quelles. Si une image cal
   les petits objets et les mouvements fins sont plus justes, sans latence en plus, mais la carte
   graphique travaille ≈ 20 % de plus (≈ 15 ms au lieu de 13 sur une RX 9060 XT). Si elle est
   trop occupée, PassView passe en Normale une minute, puis réessaie la Haute tout seul.
+- **Fluidité** (Affichage) : *Normale* ou *Max*. En Max, chaque image attend une image de plus
+  (≈ 50 ms au lieu de 33, le son suit). Quand le jeu envoie une image en retard (elle reste 3 images
+  au lieu de 2, environ une fois par seconde dans certains jeux), PassView ne la montre plus deux
+  fois : RIFE calcule deux images, au tiers et aux deux tiers. RIFE a aussi deux images de temps au
+  lieu d'une pour chaque image calculée, ce qui aide la précision Haute.
 - **Caméra très rapide** : quand tout le décor glisse de plus de ≈ 250 pixels d'une image du jeu à
   la suivante (un demi-tour express), RIFE calcule cette image à mi-taille (480 × 270), où il suit
   ces grands mouvements. Avant, l'image se déchirait (mesuré sur une photo qui défile : 8 % de
@@ -310,6 +315,11 @@ not ready in time is replaced by the real one (never a wait).
   objects and fine motion more right, with no extra latency, but the GPU works ≈ 20% more (≈ 15 ms
   instead of 13 on an RX 9060 XT). When the GPU is too busy, PassView uses Normale for a minute,
   then tries Haute again by itself.
+- **Smoothness** (Display): *Normale* or *Max*. In Max, each picture waits one more frame (≈ 50 ms
+  instead of 33, the sound follows). When the game sends a picture late (it stays 3 frames instead
+  of 2, about once a second in some games), PassView no longer shows it twice: RIFE computes two
+  pictures, at one third and two thirds. RIFE also gets two frames instead of one for each picture
+  it computes, which helps Haute precision.
 - **Very fast camera**: when the whole scene slides more than ≈ 250 pixels from one game picture to
   the next (a very quick turn), RIFE computes that picture at half size (480 × 270), where it
   follows such large motion. Before, the picture tore apart (measured on a sliding photo: 8% wrong

@@ -21,6 +21,7 @@ struct OverlayInputs {
     bool fullscreen = false;
     std::string gpuName;
     int frameGen = 0; // 0 = off, 1 = on but the game already sends 60 images/s, 2 = generating
+    int frameGenDelayFrames = 2;  // capture frames generated frames hold each real picture back (3: Fluidité max)
     uint64_t generatedFrames = 0;
     int rifeState = 0;            // RifeEngine::State
     float rifeMs = 0;

@@ -77,11 +77,12 @@ int App::Run(const AppOptions& options)
     settings_ = LoadSettings();
     // A benchmark run (--run-seconds) must not touch the user's settings.
     persistSettings_ = options.runSeconds <= 0 && options.pipeline.testPattern.empty() && options.frameGen == 0 &&
-                       options.precision == 0;
+                       options.precision == 0 && options.smooth == 0;
     if (options.vsync) settings_.vsync = true;
     if (options.showStats || options.runSeconds > 0) settings_.showStats = true;
     if (options.frameGen) settings_.frameGen = options.frameGen >= 2;
     if (options.precision) settings_.frameGenHighPrecision = options.precision >= 2;
+    if (options.smooth) settings_.frameGenSmooth = options.smooth >= 2;
     if (options.runSeconds > 0) settings_.firstRunDone = true;
     ui_.Init(&settings_);
 
@@ -217,6 +218,7 @@ bool App::InitGraphics()
     if (!frameGen_.Init(renderer_.Device(), renderer_.Context()))
         log::Warn("Images générées: initialisation GPU impossible, option sans effet");
     frameGen_.SetDeferredStore(true); // AfterPresent() below, right after every Present
+    frameGen_.SetSmooth(settings_.frameGenSmooth);
     renderer_.SetSignatureEnabled(settings_.frameGen || settings_.vsync);
     UpdateRife();
     if (!camera_.InitGpu(renderer_.Device(), renderer_.Context()))
@@ -479,6 +481,12 @@ void App::ApplyUiActions(const ui::UiActions& a)
         precisionRetryMs_ = 0;
         ApplyPrecision();
     }
+    if (a.smoothChanged) {
+        frameGen_.SetSmooth(settings_.frameGenSmooth);
+        displaySrv_.Reset();
+        stats_.Reset(); // the latency changes: start the measurement again
+        log::Info("Images générées: fluidité {}", settings_.frameGenSmooth ? "max (+1 image de délai)" : "normale");
+    }
     if (a.audioChanged) audio_.Configure(MakeAudioConfig(pipeline_.Status()));
     if (a.cameraToggled) {
         camera_.SetEnabled(settings_.virtualCamEnabled);
@@ -594,7 +602,7 @@ void App::LogMinute(const PipelineStatus& status)
     const int64_t now = time::Now();
     const MinuteLog m{now, pipeline_.CapturedFrames(), pipeline_.DroppedFrames(), frameGen_.Generated(), frameGen_.RifeFrames(),
         frameGen_.RifeLate(), frameGen_.Starts(), catchUps_, catchUpsHidden_, fgFrames_, fgActiveFrames_, display_.ScreenCount(),
-        frameGen_.FastPairs(), display_.ScreenSumMs()};
+        frameGen_.FastPairs(), frameGen_.Held(), display_.ScreenSumMs()};
     const MinuteLog& o = minuteLog_;
     // A new start: no video, first call, or a counter started again from zero (statistics reset).
     if (status.state != PipelineState::Streaming || !o.qpc || m.captured < o.captured || m.dropped < o.dropped ||
@@ -616,10 +624,11 @@ void App::LogMinute(const PipelineStatus& status)
     if (settings_.frameGen && m.fgFrames > o.fgFrames) {
         const uint64_t late = m.late - o.late, pairs = m.rifeMade - o.rifeMade + late;
         line += std::format(" | Images générées : actives {:.0f} % du temps, {} démarrage(s), {} calculées, {} en retard ({:.1f} %), "
-                            "RIFE {:.1f} ms par image en {}",
+                            "{} image(s) restée(s) une fois de plus à l'écran (à-coups), RIFE {:.1f} ms par image en {}{}",
             100.0 * double(m.fgActive - o.fgActive) / double(m.fgFrames - o.fgFrames), m.starts - o.starts, m.generated - o.generated,
-            late, pairs ? 100.0 * double(late) / double(pairs) : 0.0, rife_.AverageMs(),
-            settings_.frameGenHighPrecision && !precisionFallback_ ? "Haute" : "Normale");
+            late, pairs ? 100.0 * double(late) / double(pairs) : 0.0, m.held - o.held, rife_.AverageMs(),
+            settings_.frameGenHighPrecision && !precisionFallback_ ? "Haute" : "Normale",
+            settings_.frameGenSmooth ? ", fluidité max" : "");
         if (m.fast > o.fast) line += std::format(", dont {} en caméra très rapide (RIFE en demi-taille)", m.fast - o.fast);
     }
     log::Info("{}", line);
@@ -809,12 +818,12 @@ void App::Tick(bool force)
         repeat = sig.Valid() && shownSig_.Valid() && PictureChange(sig, shownSig_) <= limit;
     }
     if (newFrame) LogMinute(status);
-    // The sound waits for the picture while generated frames hold it back (two capture frames).
-    // Nothing otherwise.
+    // The sound waits for the picture while generated frames hold it back (two capture frames, three
+    // with "Fluidité max"). Nothing otherwise.
     {
         const double fps = status.mode.Fps();
         const double frameMs = fps > 1.0 ? 1000.0 / fps : 1000.0 / 60.0;
-        audio_.SetDelay(settings_.frameGen && frameGen_.Active() ? 2.0 * frameMs : 0.0);
+        audio_.SetDelay(settings_.frameGen && frameGen_.Active() ? frameGen_.DelayFrames() * frameMs : 0.0);
     }
     if (!streaming && renderer_.HasFrame() && time::ToMs(now - lastFrameQpc_) > 500.0) {
         renderer_.DropFrame();
@@ -917,6 +926,7 @@ void App::Tick(bool force)
     in.overlay.fullscreen = window_.IsFullscreen();
     in.overlay.gpuName = renderer_.AdapterName();
     in.overlay.frameGen = !settings_.frameGen ? 0 : (frameGen_.Active() ? 2 : 1);
+    in.overlay.frameGenDelayFrames = frameGen_.DelayFrames();
     in.overlay.generatedFrames = frameGen_.Generated();
     in.overlay.rifeState = static_cast<int>(rife_.GetState());
     in.overlay.rifeMs = rife_.AverageMs();
@@ -1034,9 +1044,11 @@ void App::LogSummary()
               " | VSync : {} image(s) non affichée(s) pour vider la file d'attente, dont {} sans effet visible",
         display_.Pictures(), display_.Repeats(), display_.Skipped(), catchUps_, catchUpsHidden_);
     if (settings_.frameGen)
-        log::Info("Images générées    : {} | dont RIFE: {} | RIFE en retard (image réelle montrée): {} | RIFE: {:.1f} ms par image | précision {}",
+        log::Info("Images générées    : {} | dont RIFE: {} | RIFE en retard: {} | RIFE: {:.1f} ms par image | précision {} | "
+                  "fluidité {} | {} image(s) restée(s) une fois de plus à l'écran (à-coups)",
             frameGen_.Generated(), frameGen_.RifeFrames(), frameGen_.RifeLate(), rife_.AverageMs(),
-            !settings_.frameGenHighPrecision ? "normale" : precisionFallback_ ? "haute -> normale" : "haute");
+            !settings_.frameGenHighPrecision ? "normale" : precisionFallback_ ? "haute -> normale" : "haute",
+            settings_.frameGenSmooth ? "max" : "normale", frameGen_.Held());
     if (settings_.frameGen) {
         log::Info("RIFE démarré après : {}  (arrivée de la nouvelle image -> RIFE l'a)", fmt(frameGen_.RifeStartDelay()));
         log::Info("Attente de RIFE    : {}", fmt(frameGen_.RifeWaited()));

@@ -610,8 +610,8 @@ void UiLayer::DrawSettingsPanel(const UiFrameInput& in, UiActions& out)
     ImGui::BeginGroup();
     SettingLabel("Images générées (30 → 60 i/s)",
         "Pour les jeux à 30 images/s : RIFE, un réseau de neurones, calcule l'image manquante entre deux images "
-        "du jeu. Plus fluide, mais ajoute 33 ms de latence (touche G). Le son est retardé d'autant : il reste "
-        "synchronisé. Demande une carte graphique compatible Vulkan.");
+        "du jeu. Plus fluide, mais ajoute 33 ms de latence (50 ms en fluidité Max, touche G). Le son est retardé "
+        "d'autant : il reste synchronisé. Demande une carte graphique compatible Vulkan.");
     ImGui::EndGroup();
     {
         const float sw = ImGui::GetFrameHeight() * 0.82f * 1.75f;
@@ -661,6 +661,17 @@ void UiLayer::DrawSettingsPanel(const UiFrameInput& in, UiActions& out)
             ImGui::PopTextWrapPos();
             ImGui::PopStyleColor();
             ImGui::PopFont();
+        }
+
+        ImGui::Dummy(ImVec2(0, S(4)));
+        SettingLabel("Fluidité",
+            "Max : chaque image attend une image de plus (50 ms de latence au lieu de 33). Quand le jeu envoie une "
+            "image en retard, RIFE calcule deux images au lieu de montrer la même deux fois : moins d'à-coups. RIFE "
+            "a aussi deux fois plus de temps pour chaque image, ce qui aide la précision Haute.");
+        int smooth = s.frameGenSmooth ? 1 : 0;
+        if (Segmented("##smooth", &smooth, {"Normale", "Max"}, full)) {
+            s.frameGenSmooth = smooth == 1;
+            out.smoothChanged = out.settingsChanged = true;
         }
     }
 

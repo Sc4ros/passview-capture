@@ -30,6 +30,11 @@ namespace pv {
 // nothing is added. Until RIFE is ready (or if it cannot run), pictures go straight through too.
 // If RIFE is late for one picture, the real picture B is shown instead of A|B (no in-between
 // for that picture, never a wait).
+//
+// "Fluidité max" (SetSmooth): one more capture frame of delay (+3 frames, about 50 ms). Each frame then
+// shows the game as it was 3 frames earlier, so a game picture that stays 3 frames (the game was late)
+// gets two in-betweens (at 1/3 and 2/3) instead of being shown twice, and RIFE has two frames for a
+// regular in-between instead of one (see ProcessSmooth).
 class FrameGen {
 public:
     struct Output {
@@ -77,6 +82,17 @@ public:
     // A 30 images/s game was detected and RIFE is ready: pictures are held back and in-betweens shown.
     bool Active() const { return cadence_.Active() && generating_; }
     uint64_t Generated() const { return generated_; }
+    // "Fluidité max" (see the class comment). Changing it starts again from the next picture.
+    void SetSmooth(bool on);
+    bool Smooth() const { return smooth_; }
+    // Capture frames each picture is held back while Active(): 2, or 3 with "Fluidité max".
+    int DelayFrames() const { return smooth_ ? kSmoothLag : 2; }
+    // Pictures shown again while generating, because nothing newer was ready for that frame (the game
+    // picture lasted longer, or RIFE was late): each one is a small stutter on screen.
+    uint64_t Held() const { return held_; }
+    // Tests: the moment of the game the last picture given shows, in capture frames (FrameTiming::seq;
+    // between two for an in-between), with "Fluidité max".
+    double LastShownWhen() const { return last_.when; }
 
     // The engine computing the in-between pictures. It belongs to the caller and must outlive this
     // object's use of it. Without it (or until it is ready), pictures go straight through.
@@ -119,9 +135,10 @@ public:
     float CopyChangeMax() const { return copyChangeMax_; } // how much copies differ, at most (since the last switch)
     uint64_t Starts() const { return starts_; } // how many times generation switched on
 
-    // For the test tool: the RIFE in-between of two frames (waits for the engine). Null on failure.
+    // For the test tool: the RIFE in-between of two frames (waits for the engine), at moment t (0 = a,
+    // 1 = b). Null on failure.
     ID3D11ShaderResourceView* InterpolateRifeForTest(ID3D11Texture2D* a, ID3D11Texture2D* b, uint32_t width, uint32_t height,
-        const FrameSignature* sigA = nullptr, const FrameSignature* sigB = nullptr);
+        const FrameSignature* sigA = nullptr, const FrameSignature* sigB = nullptr, float t = 0.5f);
 
 private:
     struct Slot {
@@ -131,10 +148,45 @@ private:
         FrameTiming timing;
         std::vector<uint16_t> low; // RIFE work-size copy (fp16 planes, see RifeEngine::Job), while generating
         uint64_t id = 0;           // which picture it holds (see NoteShown)
+        bool kept = false;         // "Fluidité max": part of the pictures still to be shown or interpolated
+        bool forRife = false;      // ...and stored with its RIFE copy (or about to be)
     };
+    // A RIFE job: its id (0 = none started) and whether it runs at half the work size.
+    struct Ticket {
+        uint64_t id = 0;
+        bool half = false;
+    };
+    // "Fluidité max": an in-between to show with a given capture frame.
+    struct Planned {
+        bool valid = false;
+        uint64_t showSeq = 0;      // the capture frame (FrameTiming::seq) it is shown with
+        int a = -1, b = -1;        // slots of the pictures around it...
+        uint64_t aId = 0, bId = 0; // ...still holding these pictures
+        float t = 0.5f;            // its moment between them (RifeEngine::Job::timestep)
+        double when = 0;           // the same in capture frames
+        Ticket job;
+    };
+    static constexpr int kSlots = 4;      // 3 used without "Fluidité max"
+    static constexpr int kSmoothLag = 3;  // capture frames each picture waits with "Fluidité max"
+    static constexpr uint64_t kSmoothMaxGap = 8; // pictures further apart (a pause, a loading): no in-between
 
     Output ProcessFrame(ID3D11Texture2D* frame, ID3D11ShaderResourceView* frameSrv, uint32_t width, uint32_t height,
         const FrameSignature& signature, const FrameTiming& timing);
+    // "Fluidité max" (see the class comment), from ProcessFrame once the picture is known to be new or a copy.
+    Output ProcessSmooth(ID3D11Texture2D* frame, const FrameSignature& signature, const FrameTiming& timing, bool duplicate,
+        Output out);
+    Output ShowSmooth(const FrameTiming& timing, Output out);  // what goes on screen with this capture frame
+    Output HoldSmooth(int p, Output out);                     // nothing new for this frame
+    Output FinishSmooth(ID3D11ShaderResourceView* frameSrv, const FrameTiming& timing, double waitMs);
+    bool FinishPlanned(int i, double waitMs, int64_t dueQpc, Output& out); // the planned in-between, if RIFE made it
+    void ShowSmoothSlot(int slot, Output& out);
+    int SmoothAt(uint64_t tau, int* next) const; // newest kept picture at or before tau (and the one after)
+    int SmoothFreeSlot(uint64_t tau) const;
+    void PlanInBetweens(int a, int b, uint64_t seq);
+    void StartPlanned(int i);
+    void DropSmooth();
+    // Sets out.repeat from the id of the picture given (smooth path), and counts held pictures.
+    void ShowId(Output& out, uint64_t id);
     // Sets out.repeat: is out.srv the picture given last time? frameSrv: the captured frame as it is.
     void NoteShown(Output& out, ID3D11ShaderResourceView* frameSrv);
     bool EnsureSize(uint32_t width, uint32_t height);
@@ -149,9 +201,13 @@ private:
     bool QueueShrink(Slot& s);            // GPU downscale of s into lowStaging_
     int ReadShrunk(Slot& s, bool wait);   // lowStaging_ -> s.low: 1 done, 0 failed, -1 not ready yet
     void StartRife(int a, int b);         // queues the in-between of slots a and b on the RIFE thread
+    // The in-between of slots a and b at moment t, on the RIFE thread: replacing the jobs still waiting,
+    // or after them. No job (id 0) when a picture has no RIFE copy (a downscale failed).
+    Ticket SubmitRife(int a, int b, float t, bool replace);
     // Waits for RIFE, then draws into outSrv_. dueQpc: arrival of the frame the in-between is shown
-    // with (0 = unknown), to see how early RIFE was done.
-    bool FinishRife(const Slot& a, const Slot& b, double waitMs, int64_t dueQpc = 0);
+    // with (0 = unknown), to see how early RIFE was done. newPair: the first in-between of these two
+    // pictures (the still-overlay sureness grows once per pair).
+    bool FinishRife(const Slot& a, const Slot& b, Ticket job, double waitMs, int64_t dueQpc = 0, bool newPair = true);
     void SetRifeParams(uint32_t lw = 0, uint32_t lh = 0); // lw x lh: RIFE's answer size (0: the work size)
 
     ID3D11Device* device_ = nullptr;
@@ -160,7 +216,7 @@ private:
 
     uint32_t width_ = 0, height_ = 0;
     uint32_t failedW_ = 0, failedH_ = 0; // size whose resources could not be created (not retried)
-    std::array<Slot, 3> slots_;
+    std::array<Slot, kSlots> slots_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> outSrv_;
     Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> outUav_;
 
@@ -201,6 +257,8 @@ private:
         bool shrink = false;
         bool queued = false;              // copy and downscale already queued: only the readback is left
         int rifeFrom = -1;                // RIFE in-between (rifeFrom, slot) to start once stored
+        std::array<int, 3> plans{};       // "Fluidité max": planned_ in-betweens to start once stored
+        int planCount = 0;
     };
     bool deferStore_ = false;
     bool pacedByDisplay_ = false;
@@ -208,6 +266,20 @@ private:
 
     int prev_ = -1;    // last real picture on screen
     int pending_ = -1; // newest real picture, not shown yet
+    // "Fluidité max"
+    bool smooth_ = false;
+    std::array<Planned, 4> planned_;
+    int newest_ = -1;  // newest real picture (kept)
+    int due_ = -1;     // planned_ in-between awaited by FinishInBetween (VSync)
+    struct Last {
+        ID3D11ShaderResourceView* srv = nullptr; // the last picture given, to show again
+        double when = -1e300;                    // its moment (capture frames)
+        uint64_t id = 0;
+    } last_;
+    uint64_t overlayA_ = 0, overlayB_ = 0; // pictures of the pair the still-overlay sureness last grew with
+    bool idSet_ = false;                   // ProcessFrame set Output::repeat itself (smooth path)
+    uint64_t lastSeq_ = 0;                 // capture frame of the last call (a smaller one: the capture restarted)
+    uint64_t held_ = 0;
     Cadence cadence_;  // spots the copies, decides when to generate
     uint64_t starts_ = 0;
     // Copies and new pictures since generation last switched (for the log): how much they changed.

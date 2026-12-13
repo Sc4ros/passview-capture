@@ -35,6 +35,9 @@ struct Settings {
     // motion, about 25 % more GPU work, same latency). Back to Normale for the session if the GPU
     // does not keep up.
     bool frameGenHighPrecision = false;
+    // "Fluidité" Max: one more capture frame of delay (+3 frames instead of 2, about 50 ms): a game picture
+    // that stays 3 frames gets two in-betweens instead of being shown twice (see FrameGen::SetSmooth).
+    bool frameGenSmooth = false;
 
     // Advanced
     bool mjpegWithMediaFoundation = false;

@@ -49,6 +49,7 @@ struct UiActions {
     bool settingsChanged = false;    // persist settings.json
     bool frameGenToggled = false;
     bool precisionChanged = false; // Précision du mouvement
+    bool smoothChanged = false;    // Fluidité (normale / max)
     bool openLogsFolder = false;
     bool openUpdatePage = false; // release page of the newer version, in the browser
     bool exportCsv = false;

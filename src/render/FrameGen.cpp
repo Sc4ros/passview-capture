@@ -170,6 +170,15 @@ void FrameGen::Reset()
         s.signature.Clear();
         s.low.clear();
     }
+    DropSmooth();
+    overlayA_ = overlayB_ = 0;
+}
+
+void FrameGen::SetSmooth(bool on)
+{
+    if (smooth_ == on) return;
+    smooth_ = on;
+    Reset();
 }
 
 void FrameGen::SetRife(RifeEngine* engine)
@@ -266,6 +275,7 @@ void FrameGen::FlushStore()
     if (d.queued) ReadShrunk(slots_[d.slot], true);
     else CopyPicture(d.slot, d.frame, d.shrink);
     if (d.rifeFrom >= 0) StartRife(d.rifeFrom, d.slot);
+    for (int i = 0; i < d.planCount; ++i) StartPlanned(d.plans[i]);
 }
 
 bool FrameGen::TryFlush()
@@ -274,6 +284,7 @@ bool FrameGen::TryFlush()
     if (ReadShrunk(slots_[deferred_.slot], false) < 0) return false; // still on the GPU
     const DeferredStore d = std::exchange(deferred_, DeferredStore{});
     if (d.rifeFrom >= 0) StartRife(d.rifeFrom, d.slot); // (no job if the readback failed)
+    for (int i = 0; i < d.planCount; ++i) StartPlanned(d.plans[i]);
     return true;
 }
 
@@ -409,14 +420,24 @@ int FrameGen::ReadShrunk(Slot& s, bool wait)
 
 void FrameGen::StartRife(int a, int b)
 {
-    if (slots_[a].low.empty() || slots_[b].low.empty()) return; // a downscale failed: the real picture is shown
+    const Ticket k = SubmitRife(a, b, 0.5f, true);
+    if (!k.id) return; // a downscale failed: the real picture is shown
+    jobId_ = k.id;
+    jobHalf_ = k.half;
+}
+
+FrameGen::Ticket FrameGen::SubmitRife(int a, int b, float t, bool replace)
+{
+    Ticket k;
+    if (slots_[a].low.empty() || slots_[b].low.empty()) return k; // a downscale failed
     RifeEngine::Job& job = rifeJob_;
-    job.id = jobId_ = nextJobId_++;
+    job.id = k.id = nextJobId_++;
+    job.timestep = t;
     if (slots_[b].timing.tArrival) rifeStartDelay_.Add(time::ToMs(time::Now() - slots_[b].timing.tArrival));
     // The whole scene sliding very far (a camera turning very fast): half the work size.
-    jobHalf_ = halfW_ && rife_->HalfSizeOk() &&
-               GlobalShift(slots_[a].signature, slots_[b].signature) * float(lowW_) / float(width_) >= tuning_.fastWorkShift;
-    if (jobHalf_) {
+    k.half = halfW_ && rife_->HalfSizeOk() &&
+             GlobalShift(slots_[a].signature, slots_[b].signature) * float(lowW_) / float(width_) >= tuning_.fastWorkShift;
+    if (k.half) {
         const uint32_t sw = rife_->Padded(lowW_), sh = rife_->Padded(lowH_);
         const uint32_t dw = rife_->Padded(halfW_), dh = rife_->Padded(halfH_);
         job.width = halfW_;
@@ -437,17 +458,20 @@ void FrameGen::StartRife(int a, int b)
         job.a = slots_[a].low;
         job.b = slots_[b].low;
     }
-    rife_->Submit(job);
+    if (replace) rife_->Submit(job);
+    else rife_->Queue(job);
+    return k;
 }
 
-bool FrameGen::FinishRife(const Slot& a, const Slot& b, double waitMs, int64_t dueQpc)
+bool FrameGen::FinishRife(const Slot& a, const Slot& b, Ticket job, double waitMs, int64_t dueQpc, bool newPair)
 {
     RifeEngine::Result& r = rifeResult_;
-    if (!rife_ || !jobId_) return false;
-    const uint32_t lw = jobHalf_ ? halfW_ : lowW_, lh = jobHalf_ ? halfH_ : lowH_;
+    if (!rife_ || !job.id) return false;
+    const bool half = job.half;
+    const uint32_t lw = half ? halfW_ : lowW_, lh = half ? halfH_ : lowH_;
     const uint32_t pw = rife_->Padded(lw), ph = rife_->Padded(lh);
     const int64_t t0 = time::Now();
-    const bool taken = rife_->Take(jobId_, r, waitMs);
+    const bool taken = rife_->Take(job.id, r, waitMs);
     rifeWaited_.Add(time::ToMs(time::Now() - t0));
     if (!taken || r.width != lw || r.height != lh ||
         r.flow.size() != size_t(pw) * ph * 4 || r.mask.size() != size_t(pw) * ph)
@@ -457,26 +481,29 @@ bool FrameGen::FinishRife(const Slot& a, const Slot& b, double waitMs, int64_t d
         rifeReady_.Add(ready);
         if (ready > -1.0) ++rifeTight_;
     }
-    ID3D11ShaderResourceView* flowSrv = (jobHalf_ ? flowSrvHalf_ : flowSrv_).Get();
-    ID3D11ShaderResourceView* maskSrv = (jobHalf_ ? maskSrvHalf_ : maskSrv_).Get();
-    context_->UpdateSubresource((jobHalf_ ? flowTexHalf_ : flowTex_).Get(), 0, nullptr, r.flow.data(), pw * 2, 0);
-    context_->UpdateSubresource((jobHalf_ ? maskTexHalf_ : maskTex_).Get(), 0, nullptr, r.mask.data(), pw * 2, 0);
+    ID3D11ShaderResourceView* flowSrv = (half ? flowSrvHalf_ : flowSrv_).Get();
+    ID3D11ShaderResourceView* maskSrv = (half ? maskSrvHalf_ : maskSrv_).Get();
+    context_->UpdateSubresource((half ? flowTexHalf_ : flowTex_).Get(), 0, nullptr, r.flow.data(), pw * 2, 0);
+    context_->UpdateSubresource((half ? maskTexHalf_ : maskTex_).Get(), 0, nullptr, r.mask.data(), pw * 2, 0);
     if (overlayClear_) {
         const float zero[4]{};
         for (auto& v : overlayUav_) context_->ClearUnorderedAccessViewFloat(v.Get(), zero);
         overlayClear_ = false;
     }
     // Still text/HUD sureness with this pair (previous values -> the other texture), then the picture.
-    const int next = 1 - overlayCur_;
+    // A second in-between of the same pair ("Fluidité max") uses the values the first one left.
     SetRifeParams(lw, lh);
     ID3D11ShaderResourceView* srvs[5] = {a.colorSrv.Get(), b.colorSrv.Get(), flowSrv, maskSrv, overlaySrv_[overlayCur_].Get()};
-    context_->CSSetShaderResources(0, 5, srvs);
-    ID3D11UnorderedAccessView* overlayOut = overlayUav_[next].Get();
-    context_->CSSetUnorderedAccessViews(2, 1, &overlayOut, nullptr);
-    context_->CSSetShader(csRifeOverlay_.Get(), nullptr, 0);
-    context_->Dispatch(DivUp(width_, 8), DivUp(height_, 8), 1);
-    Unbind();
-    overlayCur_ = next;
+    if (newPair) {
+        const int next = 1 - overlayCur_;
+        context_->CSSetShaderResources(0, 5, srvs);
+        ID3D11UnorderedAccessView* overlayOut = overlayUav_[next].Get();
+        context_->CSSetUnorderedAccessViews(2, 1, &overlayOut, nullptr);
+        context_->CSSetShader(csRifeOverlay_.Get(), nullptr, 0);
+        context_->Dispatch(DivUp(width_, 8), DivUp(height_, 8), 1);
+        Unbind();
+        overlayCur_ = next;
+    }
 
     srvs[4] = overlaySrv_[overlayCur_].Get();
     context_->CSSetShaderResources(0, 5, srvs);
@@ -493,7 +520,7 @@ FrameGen::Output FrameGen::Process(ID3D11Texture2D* frame, ID3D11ShaderResourceV
     uint32_t height, const FrameSignature& signature, const FrameTiming& timing)
 {
     Output out = ProcessFrame(frame, frameSrv, width, height, signature, timing);
-    if (!out.inBetweenDue) NoteShown(out, frameSrv);
+    if (!out.inBetweenDue && !idSet_) NoteShown(out, frameSrv);
     return out;
 }
 
@@ -509,6 +536,7 @@ void FrameGen::NoteShown(Output& out, ID3D11ShaderResourceView* frameSrv)
             if (out.srv == s.colorSrv.Get()) id = s.id;
     }
     out.repeat = id != 0 && id == shownId_;
+    if (out.repeat && generating_) ++held_;
     shownId_ = id;
 }
 
@@ -520,6 +548,7 @@ FrameGen::Output FrameGen::ProcessFrame(ID3D11Texture2D* frame, ID3D11ShaderReso
     out.showsReal = true;
     out.timing = timing;
     frameId_ = 0; // unknown until the frame is compared with the stored pictures
+    idSet_ = false;
     if (!device_ || !frame || !EnsureSize(width, height)) return out;
     if (deferred_.queued) {
         FlushStore(); // AfterPresent() was skipped: the readback is still due (lowStaging_ is reused below)
@@ -530,7 +559,7 @@ FrameGen::Output FrameGen::ProcessFrame(ID3D11Texture2D* frame, ID3D11ShaderReso
     }
 
     // Copy of the newest real picture (the one not shown yet, if any)?
-    const int latest = pending_ >= 0 ? pending_ : prev_;
+    const int latest = smooth_ ? newest_ : pending_ >= 0 ? pending_ : prev_;
     const float change = latest >= 0 && signature.Valid() ? PictureChange(signature, slots_[latest].signature) : 1e6f;
     const bool duplicate = cadence_.IsCopy(change);
     frameId_ = duplicate && latest >= 0 ? slots_[latest].id : 0;
@@ -550,6 +579,7 @@ FrameGen::Output FrameGen::ProcessFrame(ID3D11Texture2D* frame, ID3D11ShaderReso
     }
     // In-betweens only once RIFE is ready: until then (or if it cannot run) pictures go straight through.
     generating_ = cadence_.Active() && rife_ && rife_->Ready() && EnsureRifeSize();
+    if (smooth_) return ProcessSmooth(frame, signature, timing, duplicate, out);
 
     auto showSlot = [&](int slot) {
         out.srv = slots_[slot].colorSrv.Get();
@@ -571,7 +601,7 @@ FrameGen::Output FrameGen::ProcessFrame(ID3D11Texture2D* frame, ID3D11ShaderReso
                 out.inBetweenDue = true; // RIFE is awaited once the screen is ready (FinishInBetween)
                 return out;
             }
-            if (FinishRife(slots_[prev_], slots_[pending_], tuning_.rifeWaitMs, DueQpc(timing))) {
+            if (FinishRife(slots_[prev_], slots_[pending_], {jobId_, jobHalf_}, tuning_.rifeWaitMs, DueQpc(timing))) {
                 ++rifeFrames_;
                 showGenerated();
                 return out;
@@ -641,6 +671,7 @@ FrameGen::Output FrameGen::ProcessFrame(ID3D11Texture2D* frame, ID3D11ShaderReso
 
 FrameGen::Output FrameGen::FinishInBetween(ID3D11ShaderResourceView* frameSrv, const FrameTiming& timing, double waitMs)
 {
+    if (smooth_) return FinishSmooth(frameSrv, timing, waitMs);
     Output out;
     out.srv = frameSrv;
     out.showsReal = true;
@@ -650,7 +681,7 @@ FrameGen::Output FrameGen::FinishInBetween(ID3D11ShaderResourceView* frameSrv, c
         NoteShown(out, frameSrv);
         return out;
     }
-    if (FinishRife(slots_[prev_], slots_[pending_], waitMs, DueQpc(timing))) {
+    if (FinishRife(slots_[prev_], slots_[pending_], {jobId_, jobHalf_}, waitMs, DueQpc(timing))) {
         ++rifeFrames_;
         ++generated_;
         out.srv = outSrv_.Get();
@@ -669,15 +700,260 @@ FrameGen::Output FrameGen::FinishInBetween(ID3D11ShaderResourceView* frameSrv, c
     return out;
 }
 
+// ---- "Fluidité max" ---------------------------------------------------------------------------------
+//
+// Each capture frame shows the game as it was kSmoothLag frames earlier (tau = seq - kSmoothLag): the real
+// picture that arrived then, else an in-between of the pictures around that moment, which RIFE computed for
+// that very moment as soon as the later picture arrived. A game picture that stays 3 frames thus gets two
+// in-betweens (1/3 and 2/3) instead of being shown twice:
+//
+//   arrives:  A  ·  B  ·  ·  C  ·  D
+//   shown:             A  ½  B  ⅓  ⅔  C  ½  D      (every picture 3 frames after it arrived)
+//
+// A regular in-between is due 2 frames after the later picture arrived (1 without this mode), the first of
+// a 3-frame picture's two after 1 frame. When nothing new is ready for a frame (the game stopped longer
+// than that, RIFE late), the picture shown last stays: never a step back in time.
+
+void FrameGen::DropSmooth()
+{
+    for (auto& p : planned_) p.valid = false;
+    for (auto& s : slots_) s.kept = s.forRife = false;
+    newest_ = due_ = -1;
+    last_ = {};
+    lastSeq_ = 0;
+}
+
+void FrameGen::ShowId(Output& out, uint64_t id)
+{
+    out.repeat = id != 0 && id == shownId_;
+    if (out.repeat && generating_) ++held_;
+    shownId_ = id;
+    idSet_ = true;
+}
+
+int FrameGen::SmoothAt(uint64_t tau, int* next) const
+{
+    int p = -1, n = -1;
+    for (int i = 0; i < kSlots; ++i) {
+        const Slot& s = slots_[i];
+        if (!s.kept) continue;
+        const uint64_t seq = s.timing.seq;
+        if (seq <= tau) {
+            if (p < 0 || seq > slots_[p].timing.seq) p = i;
+        } else if (n < 0 || seq < slots_[n].timing.seq) {
+            n = i;
+        }
+    }
+    if (next) *next = n;
+    return p;
+}
+
+int FrameGen::SmoothFreeSlot(uint64_t tau) const
+{
+    // A slot out of the timeline, else the oldest picture before the one of this moment: nothing will
+    // show it or interpolate from it again (the picture shown last is that one or a newer one).
+    const int p = SmoothAt(tau, nullptr);
+    int oldest = -1;
+    for (int i = 0; i < kSlots; ++i) {
+        const Slot& s = slots_[i];
+        if (!s.kept) return i;
+        if (p >= 0 && s.timing.seq < slots_[p].timing.seq && (oldest < 0 || s.timing.seq < slots_[oldest].timing.seq))
+            oldest = i;
+    }
+    return oldest;
+}
+
+void FrameGen::PlanInBetweens(int a, int b, uint64_t seq)
+{
+    const uint64_t sa = slots_[a].timing.seq, sb = slots_[b].timing.seq;
+    if (sb <= sa + 1 || sb - sa > kSmoothMaxGap) return; // the very next frame, or after a long stop
+    for (uint64_t s = sa + 1; s < sb; ++s) {
+        const uint64_t show = s + kSmoothLag;
+        if (show <= seq) continue; // due now already: no time to compute it (the screen keeps its picture)
+        int i = 0; // a free place, else the one due first (it would come too late anyway)
+        for (int j = 0; j < static_cast<int>(planned_.size()); ++j) {
+            if (!planned_[j].valid) {
+                i = j;
+                break;
+            }
+            if (planned_[j].showSeq < planned_[i].showSeq) i = j;
+        }
+        Planned& p = planned_[i];
+        p = Planned{};
+        p.valid = true;
+        p.showSeq = show;
+        p.a = a;
+        p.b = b;
+        p.aId = slots_[a].id;
+        p.bId = slots_[b].id;
+        p.when = static_cast<double>(s);
+        p.t = static_cast<float>(double(s - sa) / double(sb - sa));
+        if (deferred_.slot != b) StartPlanned(i);
+        else if (deferred_.planCount < static_cast<int>(deferred_.plans.size())) deferred_.plans[deferred_.planCount++] = i;
+    }
+}
+
+void FrameGen::StartPlanned(int i)
+{
+    Planned& p = planned_[i];
+    if (!p.valid || slots_[p.a].id != p.aId || slots_[p.b].id != p.bId) return;
+    p.job = SubmitRife(p.a, p.b, p.t, false); // after the in-betweens still waiting (due before it)
+}
+
+FrameGen::Output FrameGen::ProcessSmooth(ID3D11Texture2D* frame, const FrameSignature& signature, const FrameTiming& timing,
+    bool duplicate, Output out)
+{
+    const uint64_t seq = timing.seq;
+    if (seq <= lastSeq_) DropSmooth(); // the capture started again: so does the timeline
+    lastSeq_ = seq;
+    if (!generating_) {
+        // Straight through, as without this mode: nothing held back, nothing planned. The newest picture
+        // is kept all the same, so that when generation starts the screen can stay on it while the delay
+        // builds up.
+        for (auto& p : planned_) p.valid = false;
+        due_ = -1;
+        if (!duplicate) {
+            const int slot = newest_ >= 0 ? (newest_ + 1) % kSlots : 0;
+            StoreFrame(slot, frame, signature, timing, false);
+            newest_ = slot;
+            frameId_ = slots_[slot].id;
+        }
+        for (int i = 0; i < kSlots; ++i) slots_[i].kept = i == newest_;
+        if (newest_ >= 0) {
+            slots_[newest_].forRife = false;
+            last_ = {slots_[newest_].colorSrv.Get(), static_cast<double>(slots_[newest_].timing.seq), slots_[newest_].id};
+        }
+        return out; // the captured frame itself
+    }
+
+    if (!duplicate) {
+        // A new picture: kept with its arrival (its moment), and the in-betweens since the one before planned.
+        const uint64_t tau = seq > kSmoothLag ? seq - kSmoothLag : 0;
+        int slot = SmoothFreeSlot(tau);
+        if (slot < 0) { // (cannot happen: 3 pictures at most are still needed) start again from this one
+            DropSmooth();
+            lastSeq_ = seq;
+            slot = 0;
+        }
+        const int before = newest_;
+        StoreFrame(slot, frame, signature, timing, true);
+        Slot& s = slots_[slot];
+        s.kept = true;
+        // (Stored later when deferred: if the downscale fails there, no RIFE job starts and the screen
+        // keeps its picture for those frames.)
+        s.forRife = deferStore_ || !s.low.empty();
+        newest_ = slot;
+        frameId_ = s.id;
+        if (before >= 0 && before != slot && slots_[before].kept && slots_[before].forRife && s.forRife)
+            PlanInBetweens(before, slot, seq);
+    }
+    return ShowSmooth(timing, out);
+}
+
+FrameGen::Output FrameGen::ShowSmooth(const FrameTiming& timing, Output out)
+{
+    const uint64_t seq = timing.seq;
+    const uint64_t tau = seq > kSmoothLag ? seq - kSmoothLag : 0;
+    int plan = -1;
+    for (int i = 0; i < static_cast<int>(planned_.size()); ++i) {
+        Planned& p = planned_[i];
+        if (!p.valid) continue;
+        if (p.showSeq < seq) p.valid = false; // its frame went by (frames lost on the way)
+        else if (p.showSeq == seq) plan = i;
+    }
+    const int p = SmoothAt(tau, nullptr);
+    // The real picture of this moment.
+    if (p >= 0 && slots_[p].timing.seq == tau && static_cast<double>(tau) >= last_.when) {
+        ShowSmoothSlot(p, out);
+        return out;
+    }
+    // The in-between computed for this moment.
+    if (plan >= 0 && planned_[plan].when > last_.when) {
+        if (pacedByDisplay_) {
+            due_ = plan; // RIFE is awaited once the screen is ready (FinishInBetween)
+            out.inBetweenDue = true;
+            idSet_ = true;
+            return out;
+        }
+        if (FinishPlanned(plan, tuning_.rifeWaitMs, DueQpc(timing), out)) return out;
+    }
+    return HoldSmooth(p, out);
+}
+
+FrameGen::Output FrameGen::HoldSmooth(int p, Output out)
+{
+    // Nothing new for this moment: the real picture of the moment before if it never reached the screen
+    // (after a late in-between), else the picture given last, once more.
+    if (p >= 0 && static_cast<double>(slots_[p].timing.seq) > last_.when) {
+        ShowSmoothSlot(p, out);
+    } else if (last_.srv) {
+        out.srv = last_.srv;
+        out.generated = false;
+        out.showsReal = false;
+        ShowId(out, last_.id);
+    } else if (p >= 0) {
+        ShowSmoothSlot(p, out);
+    } else {
+        ShowId(out, 0); // (nothing kept: the captured frame as it is)
+    }
+    return out;
+}
+
+void FrameGen::ShowSmoothSlot(int slot, Output& out)
+{
+    const Slot& s = slots_[slot];
+    out.srv = s.colorSrv.Get();
+    out.generated = false;
+    out.showsReal = s.id != last_.id; // a picture already on screen does not reach it again
+    out.timing = s.timing;
+    last_ = {out.srv, static_cast<double>(s.timing.seq), s.id};
+    ShowId(out, s.id);
+}
+
+bool FrameGen::FinishPlanned(int i, double waitMs, int64_t dueQpc, Output& out)
+{
+    const Planned p = planned_[i];
+    planned_[i].valid = false;
+    if (!p.valid || slots_[p.a].id != p.aId || slots_[p.b].id != p.bId) return false;
+    const bool newPair = p.aId != overlayA_ || p.bId != overlayB_;
+    if (!FinishRife(slots_[p.a], slots_[p.b], p.job, waitMs, dueQpc, newPair)) {
+        ++rifeLate_; // RIFE late (or no job): the screen keeps its picture for this frame
+        ++rifeTight_;
+        return false;
+    }
+    overlayA_ = p.aId;
+    overlayB_ = p.bId;
+    ++rifeFrames_;
+    ++generated_;
+    out.srv = outSrv_.Get();
+    out.generated = true;
+    out.showsReal = false;
+    last_ = {out.srv, p.when, ++pictureIds_};
+    ShowId(out, last_.id);
+    return true;
+}
+
+FrameGen::Output FrameGen::FinishSmooth(ID3D11ShaderResourceView* frameSrv, const FrameTiming& timing, double waitMs)
+{
+    Output out;
+    out.srv = frameSrv;
+    out.showsReal = true;
+    out.timing = timing;
+    const int i = std::exchange(due_, -1);
+    if (i >= 0 && FinishPlanned(i, waitMs, DueQpc(timing), out)) return out;
+    const uint64_t tau = timing.seq > kSmoothLag ? timing.seq - kSmoothLag : 0;
+    return HoldSmooth(SmoothAt(tau, nullptr), out);
+}
+
 ID3D11ShaderResourceView* FrameGen::InterpolateRifeForTest(ID3D11Texture2D* a, ID3D11Texture2D* b, uint32_t width, uint32_t height,
-    const FrameSignature* sigA, const FrameSignature* sigB)
+    const FrameSignature* sigA, const FrameSignature* sigB, float t)
 {
     if (!device_ || !rife_ || !rife_->Ready() || !EnsureSize(width, height) || !EnsureRifeSize()) return nullptr;
-    const FrameTiming t{};
-    StoreFrame(0, a, sigA ? *sigA : FrameSignature{}, t, true);
-    StoreFrame(1, b, sigB ? *sigB : FrameSignature{}, t, true);
-    StartRife(0, 1);
-    const bool ok = FinishRife(slots_[0], slots_[1], 10000.0);
+    const FrameTiming timing{};
+    StoreFrame(0, a, sigA ? *sigA : FrameSignature{}, timing, true);
+    StoreFrame(1, b, sigB ? *sigB : FrameSignature{}, timing, true);
+    const Ticket job = SubmitRife(0, 1, t, true);
+    const bool ok = FinishRife(slots_[0], slots_[1], job, 10000.0);
     Reset();
     return ok ? outSrv_.Get() : nullptr;
 }
