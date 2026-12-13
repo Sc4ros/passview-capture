@@ -140,18 +140,22 @@ copies et les remplace par une image calculée à mi-chemin entre deux images du
 
 L'image du milieu est calculée par le réseau de neurones [RIFE](https://github.com/hzwer/Practical-RIFE)
 (v4.22 lite), fait pour l'interpolation d'images. Il estime le mouvement sur une image réduite
-(960 × 540), puis PassView construit l'image du milieu en pleine résolution. Il faut une carte
+(960 × 540), puis PassView construit l'image du milieu en pleine résolution, avec un filtre net
+(Catmull-Rom) partout où le mouvement estimé est sûr. Il faut une carte
 graphique compatible Vulkan (les cartes AMD, NVIDIA et Intel de ces dernières années le sont) : sans
 elle, Affichage l'indique et les images passent telles quelles. Si une image calculée n'est pas prête
 à temps, l'image réelle est montrée à la place (jamais d'attente).
 
 - **Coût : ≈ 33 ms de latence en plus** (deux images à 60 Hz), parce qu'il faut avoir reçu l'image
   suivante pour calculer celle du milieu, et que le réseau a besoin de ≈ 10 à 15 ms par image sur une
-  carte graphique récente (≈ 14 ms sur une Radeon RX 9060 XT). C'est pour ça que l'option est désactivée par défaut.
+  carte graphique récente (≈ 13 ms sur une Radeon RX 9060 XT). C'est pour ça que l'option est désactivée par défaut.
 - **Elle ne s'enclenche que pour un jeu à 30 images/s** (ou moins : 20-25 images/s sont aussi
   adoucis), en un dixième de seconde environ. Jeu à 40, 45 ou 60 images/s, menus fluides, écran
   fixe : rien n'est calculé ni retardé (le voyant passe en « veille »). En veille, l'option coûte
-  environ 0,1 ms.
+  environ 0,1 ms. Chaque mise en route ou en veille décale l'image de 33 ms : une fois lancée, elle
+  ne s'arrête donc ni pour un moment sans mouvement (moins de 5 secondes) ni pour une courte
+  rafale d'images plus rapide, et après un passage à 60 images/s (menu fluide), le rythme de
+  30 images/s doit tenir une demi-seconde avant qu'elle reparte.
 - **Le son suit l'image** : pendant que des images sont calculées, le son de la carte est retardé
   d'autant (33 ms), et revient sans retard en veille. Le passage se fait en jouant le son 2 %
   plus lentement ou plus vite pendant 1 à 2 secondes : pas de coupure ni de saut.
@@ -160,8 +164,8 @@ elle, Affichage l'indique et les images passent telles quelles. Si une image cal
   qui défile derrière.
 - **Précision du mouvement** (Affichage) : *Normale* (960 × 540) ou *Haute* (1088 × 612). En Haute,
   les petits objets et les mouvements fins sont plus justes, sans latence en plus, mais la carte
-  graphique travaille ≈ 30 % de plus (≈ 17 ms au lieu de 14 sur une RX 9060 XT). Si elle ne suit
-  pas, PassView repasse en Normale tout seul.
+  graphique travaille ≈ 20 % de plus (≈ 15 ms au lieu de 13 sur une RX 9060 XT). Si elle est
+  trop occupée, PassView passe en Normale une minute, puis réessaie la Haute tout seul.
 - Les changements de plan sont détectés : pas de mélange entre deux scènes.
 - Marche aussi avec les cartes qui envoient du MJPEG (images compressées).
 - Limites : autour des objets très rapides ou qui en cachent d'autres, de petits halos peuvent
@@ -190,7 +194,9 @@ elle, Affichage l'indique et les images passent telles quelles. Si une image cal
 Fichiers utiles :
 
 - Réglages : `%APPDATA%\PassView\settings.json`
-- Journal : `%APPDATA%\PassView\logs\passview.log` (bouton « Ouvrir le dossier des journaux » dans les réglages)
+- Journal : `%APPDATA%\PassView\logs\passview.log` (bouton « Ouvrir le dossier des journaux » dans les réglages).
+  Pendant que la vidéo passe, une ligne de bilan par minute : images reçues, VSync, images générées
+  (combien en retard) : de quoi comprendre une saccade.
 - Mesures exportées : `%APPDATA%\PassView\mesures\`
 - Caméra virtuelle (compte courant) : `%LOCALAPPDATA%\PassView\camera\`
 
@@ -280,21 +286,26 @@ replaces them with a picture computed halfway between two game pictures.
 
 The middle picture is computed by the [RIFE](https://github.com/hzwer/Practical-RIFE) v4.22 lite neural
 network, made for frame interpolation. It estimates motion on a reduced picture (960 × 540), then
-PassView builds the middle picture at full resolution. Needs a Vulkan GPU (any recent AMD, NVIDIA or
+PassView builds the middle picture at full resolution, with a sharp (Catmull-Rom) filter wherever
+the estimated motion is reliable. Needs a Vulkan GPU (any recent AMD, NVIDIA or
 Intel GPU): without one, Display says so and frames go through unchanged. A middle picture that is
 not ready in time is replaced by the real one (never a wait).
 
 - **Cost: ≈ 33 ms of extra latency** (two frames at 60 Hz), because the next picture is needed to
-  compute the middle one and the network needs ≈ 10-15 ms per frame on a recent GPU (≈ 14 ms on a Radeon RX 9060 XT). That is why it is
+  compute the middle one and the network needs ≈ 10-15 ms per frame on a recent GPU (≈ 13 ms on a Radeon RX 9060 XT). That is why it is
   off by default.
 - **It only engages for 30 fps games** (or lower: 20-25 fps get smoothed too), within about a tenth
   of a second. 40, 45 or 60 fps games, still screens: nothing is computed or delayed. While idle the
-  option costs about 0.1 ms. Scene cuts are detected. Works with MJPEG cards too.
+  option costs about 0.1 ms. Scene cuts are detected. Works with MJPEG cards too. Each start or stop
+  moves the picture by 33 ms, so once on it does not stop for a moment without motion (under 5 s)
+  or a short burst of faster pictures, and after a stretch at 60 fps (a fluid menu) the 30 fps
+  rhythm must last half a second before it starts again.
 - **Text and HUD stay sharp**: fixed elements drawn over the game (score, ammo, subtitles, names)
   are recognised after 2-3 pictures and no longer move with the scene scrolling behind them.
 - **Motion precision** (Display): *Normale* (960 × 540) or *Haute* (1088 × 612). Haute gets small
-  objects and fine motion more right, with no extra latency, but the GPU works ≈ 30% more (≈ 17 ms
-  instead of 14 on an RX 9060 XT). If it cannot keep up, PassView goes back to Normale by itself.
+  objects and fine motion more right, with no extra latency, but the GPU works ≈ 20% more (≈ 15 ms
+  instead of 13 on an RX 9060 XT). When the GPU is too busy, PassView uses Normale for a minute,
+  then tries Haute again by itself.
 - **Sound follows the picture**: while pictures are computed, the card's sound is delayed by the same
   33 ms, and undelayed again in standby. The change is eased in (the sound plays 2% slower or
   faster for 1-2 s): no gap, no skip.
@@ -330,7 +341,8 @@ Sync Offset* to 0–50 ms. Leave OBS audio monitoring off (PassView already play
 | Washed-out colours | Settings → Colour range. |
 | "Media Foundation is not available" | Windows "N" editions: install the *Media Feature Pack*. |
 
-Settings: `%APPDATA%\PassView\settings.json` · log: `%APPDATA%\PassView\logs\passview.log` ·
+Settings: `%APPDATA%\PassView\settings.json` · log: `%APPDATA%\PassView\logs\passview.log` (one summary
+line a minute while video flows: frames received, VSync, generated frames and how many were late) ·
 camera DLL: `%LOCALAPPDATA%\PassView\camera\`.
 
 **Uninstall**: Settings → Virtual camera → *Uninstall*, close PassView, delete its folder and
