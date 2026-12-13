@@ -54,7 +54,12 @@ void DisplayTracker::Displayed(uint32_t presentId, uint32_t refresh, int64_t qpc
     const Sent* now = Find(presentId);
     // Without VSync DXGI may give the time of an earlier refresh (the picture tore into it): only
     // times after the Present itself make sense.
-    if (now && now->video && now->tArrival && qpc >= now->tPresented) toScreen_.Add(time::ToMs(qpc - now->tArrival));
+    if (now && now->video && now->tArrival && qpc >= now->tPresented) {
+        const double ms = time::ToMs(qpc - now->tArrival);
+        toScreen_.Add(ms);
+        screenSumMs_ += ms;
+        ++screenCount_;
+    }
 
     // Between the last observed present and this one: k pictures took r refreshes. Only counted
     // when every present in between showed video (UI-only redraws would blur the picture).
@@ -83,6 +88,8 @@ void DisplayTracker::Reset()
     haveLast_ = false;
     pictures_ = repeats_ = skipped_ = 0;
     toScreen_.Reset();
+    screenSumMs_ = 0;
+    screenCount_ = 0;
 }
 
 } // namespace pv

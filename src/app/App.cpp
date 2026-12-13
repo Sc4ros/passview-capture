@@ -574,6 +574,42 @@ void App::WatchPrecision()
     }
 }
 
+void App::LogMinute(const PipelineStatus& status)
+{
+    const int64_t now = time::Now();
+    const MinuteLog m{now, pipeline_.CapturedFrames(), pipeline_.DroppedFrames(), frameGen_.Generated(), frameGen_.RifeFrames(),
+        frameGen_.RifeLate(), frameGen_.Starts(), catchUps_, catchUpsHidden_, fgFrames_, fgActiveFrames_, display_.ScreenCount(),
+        display_.ScreenSumMs()};
+    const MinuteLog& o = minuteLog_;
+    // A new start: no video, first call, or a counter started again from zero (statistics reset).
+    if (status.state != PipelineState::Streaming || !o.qpc || m.captured < o.captured || m.dropped < o.dropped ||
+        m.screenCount < o.screenCount) {
+        minuteLog_ = status.state == PipelineState::Streaming ? m : MinuteLog{};
+        return;
+    }
+    if (time::ToMs(now - o.qpc) < 60000.0) return;
+    std::string line = std::format("Bilan de la minute : {} images reçues de la carte, {} perdues", m.captured - o.captured,
+        m.dropped - o.dropped);
+    if (settings_.vsync) {
+        line += " | VSync";
+        if (m.screenCount > o.screenCount)
+            line += std::format(" : image à l'écran {:.0f} ms après son arrivée en moyenne",
+                (m.screenSumMs - o.screenSumMs) / double(m.screenCount - o.screenCount));
+        line += std::format(", {} image(s) sautée(s) pour rattraper l'écran, dont {} invisible(s)", m.catchUps - o.catchUps,
+            m.hidden - o.hidden);
+    }
+    if (settings_.frameGen && m.fgFrames > o.fgFrames) {
+        const uint64_t late = m.late - o.late, pairs = m.rifeMade - o.rifeMade + late;
+        line += std::format(" | Images générées : actives {:.0f} % du temps, {} démarrage(s), {} calculées, {} en retard ({:.1f} %), "
+                            "RIFE {:.1f} ms par image en {}",
+            100.0 * double(m.fgActive - o.fgActive) / double(m.fgFrames - o.fgFrames), m.starts - o.starts, m.generated - o.generated,
+            late, pairs ? 100.0 * double(late) / double(pairs) : 0.0, rife_.AverageMs(),
+            settings_.frameGenHighPrecision && !precisionFallback_ ? "Haute" : "Normale");
+    }
+    log::Info("{}", line);
+    minuteLog_ = m;
+}
+
 bool App::CatchUpForced() const { return queuedStreak_ >= catchUpAfter_ + kCatchUpGrace; }
 
 void App::NoteVsyncWait(double waitedMs, double frameMs, bool keepOne)
@@ -747,6 +783,8 @@ void App::Tick(bool force)
             renderer_.FrameHeight(), renderer_.Signature(), ft);
         inBetweenDue = fg.inBetweenDue;
         repeat = fg.repeat;
+        ++fgFrames_;
+        if (frameGen_.Active()) ++fgActiveFrames_;
         if (!inBetweenDue) useFrameGen(fg);
     } else if (settings_.vsync && newFrame && submitted) {
         // A copy of the picture presented last (a game at 30 images/s sends each picture twice)?
@@ -754,6 +792,7 @@ void App::Tick(bool force)
         const float limit = status.mode.format == PixelFormat::MJPEG ? Cadence::kMaxLimit : Cadence::kMinLimitRaw;
         repeat = sig.Valid() && shownSig_.Valid() && PictureChange(sig, shownSig_) <= limit;
     }
+    if (newFrame) LogMinute(status);
     // The sound waits for the picture while generated frames hold it back (two capture frames).
     // Nothing otherwise.
     {

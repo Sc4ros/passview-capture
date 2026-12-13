@@ -67,6 +67,16 @@ private:
     void SaveSettingsNow(bool async);
     void ExportCsv();
     void LogSummary();
+    // One line a minute while the video flows: what the screen and generated frames did (what went wrong, if
+    // anything, in a real game).
+    void LogMinute(const PipelineStatus& status);
+    struct MinuteLog {
+        int64_t qpc = 0;
+        uint64_t captured = 0, dropped = 0, generated = 0, rifeMade = 0, late = 0, starts = 0, catchUps = 0, hidden = 0;
+        uint64_t fgFrames = 0, fgActive = 0, screenCount = 0;
+        double screenSumMs = 0;
+    } minuteLog_;
+    uint64_t fgFrames_ = 0, fgActiveFrames_ = 0; // frames seen with generated frames on, and while they were made
 
     // First member, so destroyed last: a check still running at exit is waited for once
     // everything else (card, sound, camera) is already released.

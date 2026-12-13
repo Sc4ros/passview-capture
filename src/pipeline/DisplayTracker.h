@@ -39,6 +39,9 @@ public:
     uint64_t Repeats() const { return repeats_; }   // extra refreshes where the next picture was late
     uint64_t Skipped() const { return skipped_; }   // pictures replaced before a refresh showed them
     StatSummary ArrivalToScreen() const { return toScreen_.Summary(); }
+    // Every arrival -> screen delay measured since Reset(): their sum and count (averages over a while).
+    double ScreenSumMs() const { return screenSumMs_; }
+    uint64_t ScreenCount() const { return screenCount_; }
 
 private:
     struct Sent {
@@ -53,6 +56,8 @@ private:
     uint32_t lastId_ = 0, lastRefresh_ = 0;
     uint64_t pictures_ = 0, repeats_ = 0, skipped_ = 0;
     SampleStats toScreen_;
+    double screenSumMs_ = 0;
+    uint64_t screenCount_ = 0;
 };
 
 } // namespace pv
