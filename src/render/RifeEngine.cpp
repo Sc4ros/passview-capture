@@ -243,6 +243,9 @@ void RifeEngine::Run(std::string preferredGpu)
         net.opt.use_fp16_arithmetic = false; // as rife-ncnn-vulkan: fp16 math costs quality, not time here
         net.opt.use_int8_storage = false;
         net.opt.num_threads = 1;
+        // Plain convolutions rather than Winograd's: 0.6 ms less per picture at 960x540 on an RX 9060 XT
+        // (10.1 against 10.7 ms of GPU work), the same in-betweens within 0.01 dB.
+        net.opt.use_winograd_convolution = false;
         net.set_vulkan_device(vkdev);
         net.register_custom_layer("rife.Warp", RifeWarp_layer_creator);
 
