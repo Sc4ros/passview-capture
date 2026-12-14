@@ -62,11 +62,55 @@ float4 PSYuy2(VSOut i) : SV_Target
 Texture2D<float>  texY  : register(t0);
 Texture2D<float2> texUV : register(t1);
 
+// The card sends colour at half the width and half the height. Read as is (a bilinear read of the 2x2
+// colour samples around the pixel), every coloured edge is spread over 2 pixels: red or blue text,
+// HUD icons, outlines. Each colour sample covers 2x2 pixels whose brightness is known, though, and
+// colour mostly changes where brightness does: over those 4 samples, colour is fitted as a straight
+// line of brightness (least squares), then read at the pixel's own brightness. How much of that is
+// used: the square of the correlation of colour and brightness over the 4 samples (none where they do
+// not follow each other, all where they do), and the result stays within the 4 samples' range, so it
+// can sharpen an edge but never add a colour that is not there.
+// Measured against full-resolution colour: 1.3 dB closer on 7 frames of a player's game recordings
+// (shrunk to a quarter, so that the recording's own colour blur does not count), 7 dB on pictures with
+// clean edges, never more than 0.1 dB further on any of them, whether the card samples colour between
+// pixels (as assumed here) or on the left one. 0.03 to 0.07 ms more GPU work per picture.
+static const float kChromaEps = 7.5e-5; // brightness variance (code values / 255) that counts as flat: about 2 levels
+
 float4 PSNv12(VSOut i) : SV_Target
 {
-    float luma = texY.Load(int3((int)i.pos.x, (int)i.pos.y, 0));
-    float2 c = texUV.SampleLevel(linearClamp, i.uv, 0);
-    return YuvToRgb(luma, c.x, c.y);
+    const int2 p = int2(i.pos.xy);
+    const float luma = texY.Load(int3(p, 0));
+
+    // The 2x2 colour samples around the pixel (colour sample k sits between pixels 2k and 2k + 1).
+    const int2 last = int2(floor(size.xy * 0.5)) - 1;
+    const float2 c = (float2(p) + 0.5) * 0.5 - 0.5;
+    const float2 cf = floor(c);
+    const float2 t = c - cf;
+    const int2 c0 = clamp(int2(cf), int2(0, 0), last), c1 = clamp(int2(cf) + 1, int2(0, 0), last);
+    const float2 s00 = texUV.Load(int3(c0.x, c0.y, 0)), s10 = texUV.Load(int3(c1.x, c0.y, 0));
+    const float2 s01 = texUV.Load(int3(c0.x, c1.y, 0)), s11 = texUV.Load(int3(c1.x, c1.y, 0));
+    const float2 bilinear = lerp(lerp(s00, s10, t.x), lerp(s01, s11, t.x), t.y);
+
+    // Brightness of each sample's 2x2 pixels (Gather between them returns exactly those 4).
+    const float2 inv = 1.0 / size.xy;
+    const float4 quarter = 0.25;
+    const float4 yl = float4(dot(texY.Gather(linearClamp, (float2(c0.x, c0.y) * 2.0 + 1.0) * inv), quarter),
+        dot(texY.Gather(linearClamp, (float2(c1.x, c0.y) * 2.0 + 1.0) * inv), quarter),
+        dot(texY.Gather(linearClamp, (float2(c0.x, c1.y) * 2.0 + 1.0) * inv), quarter),
+        dot(texY.Gather(linearClamp, (float2(c1.x, c1.y) * 2.0 + 1.0) * inv), quarter));
+
+    // Least squares over the 4 samples, Cb and Cr together.
+    const float4 cb = float4(s00.x, s10.x, s01.x, s11.x), cr = float4(s00.y, s10.y, s01.y, s11.y);
+    const float my = dot(yl, quarter);
+    const float vy = dot(yl * yl, quarter) - my * my + kChromaEps;
+    const float2 mc = float2(dot(cb, quarter), dot(cr, quarter));
+    const float2 vc = float2(dot(cb * cb, quarter), dot(cr * cr, quarter)) - mc * mc + kChromaEps;
+    const float2 cov = float2(dot(yl * cb, quarter), dot(yl * cr, quarter)) - my * mc;
+    const float2 fitted = mc + cov / vy * (luma - my);
+    const float2 trust = saturate(cov * cov / (vy * vc));
+    const float2 lo = min(min(s00, s10), min(s01, s11)), hi = max(max(s00, s10), max(s01, s11));
+    const float2 chroma = clamp(lerp(bilinear, fitted, trust), lo, hi);
+    return YuvToRgb(luma, chroma.x, chroma.y);
 }
 
 // Planar Y / Cb / Cr (decoded MJPEG, any chroma subsampling).

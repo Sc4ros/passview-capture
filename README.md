@@ -400,7 +400,8 @@ picture: `fgtest <background.jpg> <cut.jpg> <output folder> [w=1920 h=1080 speed
 - **Capture**: Media Foundation Source Reader in asynchronous low-latency mode; NV12/YUY2 frames go
   straight to the GPU, MJPEG is decoded with libjpeg-turbo.
 - **Display**: Direct3D 11 flip-discard swap chain with tearing and a frame-latency waitable object;
-  YUV → RGB in a pixel shader; presented the moment a frame arrives.
+  YUV → RGB in a pixel shader (NV12's half-resolution colour is rebuilt from each pixel's brightness, so
+  coloured edges stay sharp); presented the moment a frame arrives.
 - **Virtual camera**: a DirectShow source filter (`PassViewCamera.dll`) built on
   [Softcam](https://github.com/tshino/softcam). After `Present`, a compute shader packs the frame to
   BGR24; a separate thread reads it back and writes it to shared memory, so the game window never waits.

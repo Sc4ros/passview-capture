@@ -14,6 +14,7 @@
 //   fgtest cadence   (detection of the game's pace, against simulated games; no GPU)
 //   fgtest cadence <file>   (replays a game's pace rebuilt from a log: one char per captured frame, N or c)
 //   fgtest sharpen <in.ppm> <out.ppm> <0..1> [outW outH]   (PassView's "Netteté" draw, GPU time)
+//   fgtest nv12 <in.yuv> <w> <h> <out.ppm>   (PassView's NV12 conversion of a raw yuv420p picture, GPU time)
 
 #include <windows.h>
 #include <timeapi.h>
@@ -30,6 +31,7 @@
 #include <vector>
 
 #include "PSBlitSharp.h"
+#include "PSNv12.h"
 #include "VSFullscreen.h"
 #include "render/Cadence.h"
 #include "render/FrameGen.h"
@@ -656,6 +658,125 @@ int BenchMain()
 
 } // namespace
 
+// The renderer's NV12 conversion (VSFullscreen + PSNv12, BT.709 limited range) of a raw yuv420p picture
+// (Y plane, then U, then V), with the GPU time of the draw.
+int Nv12Main(wchar_t** argv)
+{
+    auto utf8 = [](const wchar_t* w) {
+        char v[MAX_PATH]{};
+        WideCharToMultiByte(CP_UTF8, 0, w, -1, v, MAX_PATH, nullptr, nullptr);
+        return std::string(v);
+    };
+    const int w = _wtoi(argv[3]), h = _wtoi(argv[4]);
+    const size_t ySize = size_t(w) * h, cSize = size_t(w / 2) * (h / 2);
+    std::vector<uint8_t> raw(ySize + 2 * cSize);
+    FILE* in = nullptr;
+    if (fopen_s(&in, utf8(argv[2]).c_str(), "rb") || !in || std::fread(raw.data(), 1, raw.size(), in) != raw.size()) {
+        std::printf("Lecture impossible : %s\n", utf8(argv[2]).c_str());
+        return 1;
+    }
+    std::fclose(in);
+    std::vector<uint8_t> uv(cSize * 2);
+    for (size_t i = 0; i < cSize; ++i) {
+        uv[2 * i] = raw[ySize + i];
+        uv[2 * i + 1] = raw[ySize + cSize + i];
+    }
+    ComPtr<ID3D11Device> dev;
+    ComPtr<ID3D11DeviceContext> ctx;
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &ctx)))
+        return 1;
+    D3D11_TEXTURE2D_DESC td{};
+    td.MipLevels = td.ArraySize = 1;
+    td.SampleDesc.Count = 1;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> yTex, uvTex, outTex, staging;
+    ComPtr<ID3D11ShaderResourceView> srv[2];
+    td.Width = w;
+    td.Height = h;
+    td.Format = DXGI_FORMAT_R8_UNORM;
+    D3D11_SUBRESOURCE_DATA yInit{raw.data(), UINT(w), 0};
+    if (FAILED(dev->CreateTexture2D(&td, &yInit, &yTex))) return 1;
+    td.Width = w / 2;
+    td.Height = h / 2;
+    td.Format = DXGI_FORMAT_R8G8_UNORM;
+    D3D11_SUBRESOURCE_DATA uvInit{uv.data(), UINT(w / 2 * 2), 0};
+    if (FAILED(dev->CreateTexture2D(&td, &uvInit, &uvTex))) return 1;
+    dev->CreateShaderResourceView(yTex.Get(), nullptr, &srv[0]);
+    dev->CreateShaderResourceView(uvTex.Get(), nullptr, &srv[1]);
+    td.Width = w;
+    td.Height = h;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11RenderTargetView> rtv;
+    if (FAILED(dev->CreateTexture2D(&td, nullptr, &outTex))) return 1;
+    dev->CreateRenderTargetView(outTex.Get(), nullptr, &rtv);
+    td.BindFlags = 0;
+    td.Usage = D3D11_USAGE_STAGING;
+    td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    dev->CreateTexture2D(&td, nullptr, &staging);
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11PixelShader> ps;
+    dev->CreateVertexShader(g_VSFullscreen, sizeof(g_VSFullscreen), nullptr, &vs);
+    dev->CreatePixelShader(g_PSNv12, sizeof(g_PSNv12), nullptr, &ps);
+    // ColorParams as Renderer::SetColorParams sets them for BT.709, limited range.
+    const float cp[20] = {1.f, 0.f, 1.5748f, 0.f, 1.f, -0.187324f, -0.468124f, 0.f, 1.f, 1.8556f, 0.f, 0.f,
+        16.f / 255.f, 255.f / 219.f, 128.f / 255.f, 255.f / 224.f, float(w), float(h), float(w / 2), 0.f};
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = sizeof cp;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    D3D11_SUBRESOURCE_DATA cbData{cp, 0, 0};
+    ComPtr<ID3D11Buffer> cb;
+    dev->CreateBuffer(&bd, &cbData, &cb);
+    D3D11_SAMPLER_DESC samp{};
+    samp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    samp.AddressU = samp.AddressV = samp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    samp.MaxLOD = D3D11_FLOAT32_MAX;
+    ComPtr<ID3D11SamplerState> sampler;
+    dev->CreateSamplerState(&samp, &sampler);
+    ID3D11RenderTargetView* rt = rtv.Get();
+    ctx->OMSetRenderTargets(1, &rt, nullptr);
+    D3D11_VIEWPORT vp{0, 0, float(w), float(h), 0, 1};
+    ctx->RSSetViewports(1, &vp);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->VSSetShader(vs.Get(), nullptr, 0);
+    ctx->PSSetShader(ps.Get(), nullptr, 0);
+    ID3D11Buffer* cbs = cb.Get();
+    ctx->PSSetConstantBuffers(0, 1, &cbs);
+    ID3D11ShaderResourceView* srvs[2] = {srv[0].Get(), srv[1].Get()};
+    ctx->PSSetShaderResources(0, 2, srvs);
+    ID3D11SamplerState* ss = sampler.Get();
+    ctx->PSSetSamplers(0, 1, &ss);
+    D3D11_QUERY_DESC qd{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+    ComPtr<ID3D11Query> disjoint, t0, t1;
+    dev->CreateQuery(&qd, &disjoint);
+    qd.Query = D3D11_QUERY_TIMESTAMP;
+    dev->CreateQuery(&qd, &t0);
+    dev->CreateQuery(&qd, &t1);
+    for (int i = 0; i < 20; ++i) ctx->Draw(3, 0); // warm-up (clocks up)
+    ctx->Begin(disjoint.Get());
+    ctx->End(t0.Get());
+    for (int i = 0; i < 200; ++i) ctx->Draw(3, 0);
+    ctx->End(t1.Get());
+    ctx->End(disjoint.Get());
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
+    while (ctx->GetData(disjoint.Get(), &dj, sizeof dj, 0) != S_OK) Sleep(1);
+    UINT64 a = 0, b = 0;
+    while (ctx->GetData(t0.Get(), &a, sizeof a, 0) != S_OK) Sleep(1);
+    while (ctx->GetData(t1.Get(), &b, sizeof b, 0) != S_OK) Sleep(1);
+    ctx->CopyResource(staging.Get(), outTex.Get());
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (FAILED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m))) return 1;
+    FILE* f = nullptr;
+    if (fopen_s(&f, utf8(argv[5]).c_str(), "wb") || !f) return 1;
+    std::fprintf(f, "P6\n%d %d\n255\n", w, h);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) std::fwrite(static_cast<uint8_t*>(m.pData) + size_t(m.RowPitch) * y + x * 4, 1, 3, f);
+    std::fclose(f);
+    ctx->Unmap(staging.Get(), 0);
+    std::printf("NV12 %dx%d : %.4f ms GPU par image\n", w, h, double(b - a) / double(dj.Frequency) * 1000.0 / 200.0);
+    return 0;
+}
+
 // The renderer's sharpened draw (VSFullscreen + PSBlitSharp) of a picture into a target of any size.
 int SharpenMain(int argc, wchar_t** argv)
 {
@@ -760,6 +881,7 @@ int SharpenMain(int argc, wchar_t** argv)
 int wmain(int argc, wchar_t** argv)
 {
     if (argc >= 5 && !wcscmp(argv[1], L"sharpen")) return SharpenMain(argc, argv);
+    if (argc >= 6 && !wcscmp(argv[1], L"nv12")) return Nv12Main(argv);
     for (int i = 2; i < argc; ++i) { // network options, both modes
         char v[MAX_PATH];
         WideCharToMultiByte(CP_UTF8, 0, argv[i], -1, v, MAX_PATH, nullptr, nullptr);
