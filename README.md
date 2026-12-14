@@ -153,8 +153,8 @@ elle, Affichage l'indique et les images passent telles quelles. Si une image cal
   adoucis), en un dixième de seconde environ. Jeu à 40, 45 ou 60 images/s, menus fluides, écran
   fixe : rien n'est calculé ni retardé (le voyant passe en « veille »). En veille, l'option coûte
   environ 0,1 ms. Chaque mise en route ou en veille décale l'image de 33 ms : une fois lancée, elle
-  ne s'arrête donc ni pour un moment sans mouvement (moins de 5 secondes) ni pour une courte
-  rafale d'images plus rapide, et après un passage à 60 images/s (menu fluide), le rythme de
+  ne s'arrête donc ni pour un moment sans mouvement (moins de 5 secondes) ni quand le jeu va plus
+  vite que 30 images/s pendant moins de 2 secondes, et après un passage à 60 images/s (menu fluide), le rythme de
   30 images/s doit tenir une demi-seconde avant qu'elle reparte.
 - **Le son suit l'image** : pendant que des images sont calculées, le son de la carte est retardé
   d'autant (33 ms), et revient sans retard en veille. Le passage se fait en jouant le son 2 %
@@ -307,7 +307,7 @@ not ready in time is replaced by the real one (never a wait).
   of a second. 40, 45 or 60 fps games, still screens: nothing is computed or delayed. While idle the
   option costs about 0.1 ms. Scene cuts are detected. Works with MJPEG cards too. Each start or stop
   moves the picture by 33 ms, so once on it does not stop for a moment without motion (under 5 s)
-  or a short burst of faster pictures, and after a stretch at 60 fps (a fluid menu) the 30 fps
+  or when the game runs faster than 30 fps for less than 2 seconds, and after a stretch at 60 fps (a fluid menu) the 30 fps
   rhythm must last half a second before it starts again.
 - **Text and HUD stay sharp**: fixed elements drawn over the game (score, ammo, subtitles, names)
   are recognised after 2-3 pictures and no longer move with the scene scrolling behind them.

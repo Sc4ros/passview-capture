@@ -27,7 +27,11 @@ constexpr int kFastMin = 3;
 constexpr int kFastFresh = 5;
 
 // Stopping (at 60 frames per second).
-constexpr int kFastFrames = 20;   // too fast for 1/3 s: a short burst of new pictures does not count
+// Too fast for 2 s. Shorter moments do not count: a game at 30 images/s often runs faster for half a
+// second or a second (a player's log: 74 pauses in 2 h, 60 of them over within 2 s), and each stop and
+// restart is a jolt and a 33 ms jump of the sound. Meanwhile copies still get their in-between and new
+// pictures go on screen one frame later, so the faster moment stays smooth.
+constexpr int kFastFrames = 120;
 constexpr int kStillFrames = 300; // still for 5 s: a moment without motion in a game does not count
 // Starting again after a stop: at once if the 30 images/s rhythm had lasted, otherwise after 1 s, then
 // 2, 4, 8 s as long as it keeps stopping early (a game that swings between 30 and 60 images/s); but

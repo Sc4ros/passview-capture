@@ -12,6 +12,7 @@
 //   both: model=<dir> pad=<32|64|128> (another RIFE network) work=<width> (RIFE's largest work width)
 //   fgtest bench [work=<width>]   (RIFE's time per picture at the pace of a 30 images/s game)
 //   fgtest cadence   (detection of the game's pace, against simulated games; no GPU)
+//   fgtest cadence <file>   (replays a game's pace rebuilt from a log: one char per captured frame, N or c)
 //   fgtest sharpen <in.ppm> <out.ppm> <0..1> [outW outH]   (PassView's "Netteté" draw, GPU time)
 
 #include <windows.h>
@@ -479,6 +480,50 @@ struct OldCadence {
     }
 };
 
+// fgtest cadence <file>: replays a game's pace written one char per captured frame (N = new picture,
+// c = copy), as rebuilt from a player's log. Prints how often generation starts and how its pauses last.
+int CadenceReplay(const wchar_t* path)
+{
+    using C = pv::Cadence;
+    std::string seq;
+    if (FILE* f = _wfopen(path, L"rb")) {
+        char buf[1 << 16];
+        for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) seq.append(buf, n);
+        std::fclose(f);
+    }
+    if (seq.empty()) {
+        std::printf("cannot read the pace file\n");
+        return 1;
+    }
+    C cadence;
+    cadence.SetMinLimit(C::kMinLimitRaw);
+    double stored = -1e9, moved = 0;
+    int starts = 0, fast = 0, still = 0, shortPauses = 0;
+    uint64_t active = 0, pausedAt = 0;
+    bool paused = false;
+    for (size_t f = 0; f < seq.size(); ++f) {
+        if (seq[f] == 'N') moved += 25.0;
+        const float change = static_cast<float>(std::min(200.0, std::abs(moved - stored)));
+        const bool copy = cadence.IsCopy(change);
+        if (!copy) stored = moved;
+        const C::Event e = cadence.Add(copy, change);
+        if (e == C::Event::Started) {
+            ++starts;
+            if (paused && f - pausedAt < 120) ++shortPauses;
+            paused = false;
+        } else if (e == C::Event::TooFast || e == C::Event::Still) {
+            ++(e == C::Event::TooFast ? fast : still);
+            paused = true;
+            pausedAt = f;
+        }
+        active += cadence.Active();
+    }
+    std::printf("%.0f min : %d demarrages, %d pauses (jeu a plus de 30 i/s : %d, image fixe : %d), dont %d de moins de 2 s, "
+                "active %.1f %% du temps\n",
+        seq.size() / 59.94 / 60.0, starts, fast + still, fast, still, shortPauses, 100.0 * double(active) / double(seq.size()));
+    return 0;
+}
+
 int CadenceMain()
 {
     using C = pv::Cadence;
@@ -504,7 +549,7 @@ int CadenceMain()
         {"60 i/s, mouvement lent", [](int f, int& p, double& m) { p = f; m = p * 4.0; }, 0, C::kMinLimitRaw, 0, 0, 0, 0},
         {"60 i/s, chutes a 30 i/s (0,15 s)", [](int f, int& p, double& m) { const int s = f % 90; p = f / 90 * 86 + (s < 81 ? s : 81 + (s - 81) / 2); m = p * 30.0; }, 0, C::kMinLimitRaw, 0, 1, 0, 0.05},
         {"30 puis 60 i/s, 1 s chacun", [](int f, int& p, double& m) { const int s = f % 120; p = f / 120 * 90 + (s < 60 ? s / 2 : 30 + s - 60); m = p * 30.0; }, 0, C::kMinLimitRaw, 0, 15, 0, 1},
-        {"menu a 60 i/s 3 s, jeu a 30 i/s 9 s", Sequence<MenuFresh>, 0, C::kMinLimitRaw, 4, 5, 0.65, 0.8},
+        {"menu a 60 i/s 3 s, jeu a 30 i/s 9 s", Sequence<MenuFresh>, 0, C::kMinLimitRaw, 4, 5, 0.65, 0.85},
         {"image fixe", [](int, int& p, double& m) { p = 0; m = 0; }, 0, C::kMinLimitRaw, 0, 0, 0, 0},
         {"menu fixe, curseur qui clignote", [](int f, int& p, double& m) { p = f / 15; m = (p % 2) * 40.0; }, 0, C::kMinLimitRaw, 0, 0, 0, 0},
     };
@@ -727,6 +772,7 @@ int wmain(int argc, wchar_t** argv)
         else if (a.rfind("mix=", 0) == 0) g_benchMix = std::atoi(a.c_str() + 4);
     }
     if (argc >= 3 && !wcscmp(argv[1], L"pair")) return PairMain(argv[2]);
+    if (argc >= 3 && !wcscmp(argv[1], L"cadence")) return CadenceReplay(argv[2]);
     if (argc >= 2 && !wcscmp(argv[1], L"cadence")) return CadenceMain();
     if (argc >= 2 && !wcscmp(argv[1], L"bench")) {
         timeBeginPeriod(1);
