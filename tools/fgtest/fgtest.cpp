@@ -36,6 +36,8 @@
 
 #include "PSBlitSharp.h"
 #include "CSDeblock.h"
+#include "pipeline/JpegGpu.h"
+#include "render/JpegGpuDecoder.h"
 #include "PSNv12.h"
 #include "PSPlanar.h"
 #include "VSFullscreen.h"
@@ -1248,12 +1250,158 @@ int SharpenMain(int argc, wchar_t** argv)
     return 0;
 }
 
+// fgtest jpeggpu <file.jpg>... : decodes each JPEG on the CPU (libjpeg-turbo, as PassView) and on the GPU
+// (JpegDecode.hlsl), compares the planes byte for byte and times both.
+int JpegGpuMain(int argc, wchar_t** argv)
+{
+    auto utf8 = [](const wchar_t* w) {
+        char v[MAX_PATH]{};
+        WideCharToMultiByte(CP_UTF8, 0, w, -1, v, MAX_PATH, nullptr, nullptr);
+        return std::string(v);
+    };
+    ComPtr<ID3D11Device> dev;
+    ComPtr<ID3D11DeviceContext> ctx;
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &ctx)))
+        return 1;
+    pv::JpegGpuDecoder gpu;
+    if (!gpu.Init(dev.Get())) {
+        std::printf("Shaders JPEG impossibles\n");
+        return 1;
+    }
+    pv::JpegStripDecoder cpu(6);
+    int failures = 0;
+    for (int a = 2; a < argc; ++a) {
+        const std::string name = utf8(argv[a]);
+        std::vector<uint8_t> jpg;
+        {
+            FILE* f = nullptr;
+            if (fopen_s(&f, name.c_str(), "rb") || !f) { std::printf("%s : lecture impossible\n", name.c_str()); ++failures; continue; }
+            std::fseek(f, 0, SEEK_END);
+            jpg.resize(size_t(std::ftell(f)));
+            std::fseek(f, 0, SEEK_SET);
+            const size_t got = std::fread(jpg.data(), 1, jpg.size(), f);
+            std::fclose(f);
+            if (got != jpg.size()) { ++failures; continue; }
+        }
+        pv::JpegInfo info;
+        tjhandle tj = tj3Init(TJINIT_DECOMPRESS);
+        if (!pv::ParseJpegInfo(jpg.data(), jpg.size(), info) || !tj || tj3DecompressHeader(tj, jpg.data(), jpg.size()) != 0) {
+            std::printf("%s : JPEG non reconnu\n", name.c_str());
+            if (tj) tj3Destroy(tj);
+            continue;
+        }
+        const int w = tj3Get(tj, TJPARAM_JPEGWIDTH), h = tj3Get(tj, TJPARAM_JPEGHEIGHT), subsamp = tj3Get(tj, TJPARAM_SUBSAMP);
+        tj3Destroy(tj);
+        const int planeCount = subsamp == TJSAMP_GRAY ? 1 : 3;
+        int pw[3]{1, 1, 1}, ph[3]{1, 1, 1};
+        std::vector<uint8_t> ref[3];
+        uint8_t* pr[3]{};
+        for (int p = 0; p < planeCount; ++p) {
+            pw[p] = tj3YUVPlaneWidth(p, w, subsamp);
+            ph[p] = tj3YUVPlaneHeight(p, h, subsamp);
+            ref[p].assign(size_t(pw[p]) * ph[p], 0);
+            pr[p] = ref[p].data();
+        }
+        auto t0 = std::chrono::steady_clock::now();
+        const int rc = cpu.Decode(jpg.data(), jpg.size(), info, subsamp, pr, pw);
+        for (int i = 0; i < 9; ++i) cpu.Decode(jpg.data(), jpg.size(), info, subsamp, pr, pw);
+        const double cpuMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 10.0;
+
+        pv::JpegGpuJob job;
+        t0 = std::chrono::steady_clock::now();
+        bool prepared = false;
+        for (int i = 0; i < 10; ++i) prepared = pv::PrepareJpegGpu(jpg.data(), jpg.size(), info, job);
+        const double prepMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 10.0;
+        if (!prepared) {
+            std::printf("%s : pas décodable sur la carte graphique (décodage CPU, code %d)\n", name.c_str(), rc);
+            continue;
+        }
+        // Block means for the fingerprint: the light reader against libjpeg-turbo's 1/8 size decode.
+        std::string meansNote;
+        {
+            const int sw = (w + 7) / 8, sh = (h + 7) / 8;
+            int sst[3]{1, 1, 1};
+            std::vector<uint8_t> tiny[3];
+            uint8_t* sp[3]{};
+            for (int p = 0; p < planeCount; ++p) {
+                sst[p] = tj3YUVPlaneWidth(p, sw, subsamp);
+                tiny[p].assign(size_t(sst[p]) * tj3YUVPlaneHeight(p, sh, subsamp), 0);
+                sp[p] = tiny[p].data();
+            }
+            auto t1 = std::chrono::steady_clock::now();
+            for (int i = 0; i < 10; ++i) cpu.Decode(jpg.data(), jpg.size(), info, subsamp, sp, sst, 8);
+            const double ms8 = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count() / 10.0;
+            std::vector<uint8_t> means(size_t(job.blocksW[0]) * job.blocksH[0], 0);
+            t1 = std::chrono::steady_clock::now();
+            for (int i = 0; i < 10; ++i) pv::LumaBlockMeans(job, 0, ~0u, means.data());
+            const double msL = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count() / 10.0;
+            size_t bad = 0;
+            for (int y = 0; y < h / 8; ++y)
+                for (int x = 0; x < w / 8; ++x) bad += means[size_t(y) * job.blocksW[0] + x] != tiny[0][size_t(y) * sst[0] + x];
+            char note[160];
+            std::snprintf(note, sizeof note, " | moyennes : 1/8 libjpeg %.3f ms, lecteur %.3f ms, %s", ms8, msL,
+                bad ? (std::to_string(bad) + " différentes").c_str() : "identiques");
+            meansNote = note;
+            if (bad) ++failures;
+        }
+        D3D11_QUERY_DESC qd{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+        ComPtr<ID3D11Query> dq, qa, qb;
+        dev->CreateQuery(&qd, &dq);
+        qd.Query = D3D11_QUERY_TIMESTAMP;
+        dev->CreateQuery(&qd, &qa);
+        dev->CreateQuery(&qd, &qb);
+        gpu.Decode(ctx.Get(), job, pw, ph); // warm up
+        ctx->Begin(dq.Get());
+        ctx->End(qa.Get());
+        bool ok = true;
+        for (int i = 0; i < 20; ++i) ok &= gpu.Decode(ctx.Get(), job, pw, ph);
+        ctx->End(qb.Get());
+        ctx->End(dq.Get());
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
+        uint64_t ta = 0, tb = 0;
+        while (ctx->GetData(dq.Get(), &dj, sizeof dj, 0) == S_FALSE) {}
+        while (ctx->GetData(qa.Get(), &ta, sizeof ta, 0) == S_FALSE) {}
+        while (ctx->GetData(qb.Get(), &tb, sizeof tb, 0) == S_FALSE) {}
+        const double gpuMs = dj.Disjoint ? -1.0 : double(tb - ta) / double(dj.Frequency) * 1000.0 / 20.0;
+
+        size_t diff = 0, maxd = 0;
+        for (int p = 0; p < planeCount && ok; ++p) {
+            D3D11_TEXTURE2D_DESC td{};
+            gpu.PlaneTexture(p)->GetDesc(&td);
+            td.Usage = D3D11_USAGE_STAGING;
+            td.BindFlags = 0;
+            td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ComPtr<ID3D11Texture2D> st;
+            if (FAILED(dev->CreateTexture2D(&td, nullptr, &st))) { ok = false; break; }
+            ctx->CopyResource(st.Get(), gpu.PlaneTexture(p));
+            D3D11_MAPPED_SUBRESOURCE m{};
+            if (FAILED(ctx->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m))) { ok = false; break; }
+            for (int y = 0; y < ph[p]; ++y) {
+                const uint8_t* g = static_cast<const uint8_t*>(m.pData) + size_t(y) * m.RowPitch;
+                const uint8_t* r = ref[p].data() + size_t(y) * pw[p];
+                for (int x = 0; x < pw[p]; ++x) {
+                    const size_t d = size_t(std::abs(int(g[x]) - int(r[x])));
+                    if (d) { ++diff; maxd = std::max(maxd, d); }
+                }
+            }
+            ctx->Unmap(st.Get(), 0);
+        }
+        if (!ok || diff) ++failures;
+        std::printf("%s : %dx%d, %zu intervalles | CPU %.3f ms (code %d) | préparation %.3f ms + GPU %.3f ms%s | %s\n",
+            name.c_str(), w, h, job.intervals.size() / 2, cpuMs, rc, prepMs, gpuMs, meansNote.c_str(),
+            !ok ? "ÉCHEC GPU" : diff ? ("DIFFÉRENT : " + std::to_string(diff) + " octets, écart max " + std::to_string(maxd)).c_str()
+                                     : "identique à l'octet près");
+    }
+    return failures ? 2 : 0;
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     if (argc >= 5 && !wcscmp(argv[1], L"sharpen")) return SharpenMain(argc, argv);
     if (argc >= 6 && !wcscmp(argv[1], L"nv12")) return Nv12Main(argv);
     if (argc >= 7 && !wcscmp(argv[1], L"deblock")) return DeblockMain(argc, argv);
     if (argc >= 4 && !wcscmp(argv[1], L"jpeg")) return JpegMain(argc, argv);
+    if (argc >= 3 && !wcscmp(argv[1], L"jpeggpu")) return JpegGpuMain(argc, argv);
     for (int i = 2; i < argc; ++i) { // network options, both modes
         char v[MAX_PATH];
         WideCharToMultiByte(CP_UTF8, 0, argv[i], -1, v, MAX_PATH, nullptr, nullptr);

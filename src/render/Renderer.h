@@ -10,6 +10,7 @@
 #include "config/Settings.h"
 #include "pipeline/Frames.h"
 #include "render/FrameSignature.h"
+#include "render/JpegGpuDecoder.h"
 
 namespace pv {
 
@@ -50,6 +51,9 @@ public:
     // the conversion, with the JPEG's own quantization steps. No effect on NV12 / YUY2.
     void SetJpegCleanup(bool on) { jpegCleanup_ = on; }
     bool JpegCleanupUsed() const { return jpegCleanupUsed_; } // the last frame was cleaned
+    // MJPEG can be decoded on this GPU (YuvFrame::gpuDecode frames).
+    // Turns false for good if a GPU decode ever fails: the decoder then goes back to the CPU.
+    bool JpegGpuReady() const { return jpegGpu_.Ready() && !jpegGpuFailed_; }
     bool HasFrame() const { return hasFrame_; }
     // Current picture as RGBA at native size (input of the virtual camera).
     ID3D11ShaderResourceView* FrameSrv() const { return hasFrame_ ? frameSrv_.Get() : nullptr; }
@@ -107,6 +111,8 @@ private:
     };
     // Cleans one decoded plane into out (R16_FLOAT). False if the GPU objects could not be made.
     bool CleanPlaneJpeg(ID3D11ShaderResourceView* in, uint32_t w, uint32_t h, const float steps[64], CleanPlane& out);
+    // Planes on the GPU: optional cleanup, then the conversion to the RGBA frame.
+    bool FinishYuv(const YuvFrame& f, ID3D11ShaderResourceView* srvs[3]);
 
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
@@ -132,6 +138,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D11ComputeShader> csDeblock_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> deblockCb_;
     CleanPlane clean_[3];
+    JpegGpuDecoder jpegGpu_;
+    bool jpegGpuFailed_ = false;
     bool jpegCleanup_ = false;
     bool jpegCleanupUsed_ = false;
 

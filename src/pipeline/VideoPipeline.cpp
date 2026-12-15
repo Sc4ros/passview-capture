@@ -91,7 +91,9 @@ void VideoPipeline::Stop()
 PipelineStatus VideoPipeline::Status() const
 {
     std::lock_guard lock(statusMutex_);
-    return status_;
+    PipelineStatus s = status_;
+    if (s.decoder == "libjpeg-turbo" && decoder_.GpuDecoding()) s.decoder = "carte graphique";
+    return s;
 }
 
 void VideoPipeline::SetState(PipelineState s, std::string message)

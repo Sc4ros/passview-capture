@@ -777,6 +777,8 @@ void App::Tick(bool force)
     renderer_.SetColorRange(settings_.colorRange);
     renderer_.SetJpegCleanup(settings_.jpegCleanup);
     renderer_.SetSignatureEnabled(settings_.frameGen || settings_.vsync); // copies are spotted for both
+    pipeline_.SetJpegGpu(settings_.mjpegGpuDecode && renderer_.JpegGpuReady());
+    pipeline_.SetSignatureWanted(settings_.frameGen || settings_.vsync);
     FrameTiming ft;
     bool submitted = false;
     int64_t frameReady = 0; // this frame's arrival (decoded, for MJPEG)

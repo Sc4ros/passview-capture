@@ -16,6 +16,7 @@
 #include "PSYuy2.h"
 #include "VSFullscreen.h"
 #include "util/HResult.h"
+#include "util/Log.h"
 #include "util/Time.h"
 #include "util/Strings.h"
 
@@ -210,6 +211,8 @@ HRESULT Renderer::CreatePipelineObjects()
     PV_CHECK(device_->CreatePixelShader(g_PSBlitSharp, sizeof(g_PSBlitSharp), nullptr, &psBlitSharp_));
     // Optional ("Nettoyer la compression"): without it, MJPEG is shown as decoded.
     if (FAILED(device_->CreateComputeShader(g_CSDeblock, sizeof(g_CSDeblock), nullptr, &csDeblock_))) csDeblock_.Reset();
+    // Optional too: without it, MJPEG is decoded on the CPU.
+    jpegGpu_.Init(device_.Get());
 
     D3D11_SAMPLER_DESC samp{};
     samp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -441,6 +444,21 @@ bool Renderer::SubmitYuv(const YuvFrame& f)
 {
     if (f.width < 2 || f.height < 2 || f.planeCount < 1) return false;
     if (!EnsureFrameTarget(f.width, f.height)) return false;
+    ID3D11ShaderResourceView* srvs[3] = {nullptr, neutralChroma_.Get(), neutralChroma_.Get()};
+    if (f.gpuDecode) {
+        // Decoded here, on the GPU (JpegDecode.hlsl): the CPU only found the restart intervals.
+        if (!jpegGpu_.Decode(context_.Get(), f.gpu, f.planeWidth, f.planeHeight)) {
+            if (!jpegGpuFailed_) log::Warn("MJPEG: décodage sur la carte graphique impossible, retour au processeur");
+            jpegGpuFailed_ = true;
+            return false;
+        }
+        for (int p = 0; p < f.planeCount; ++p) srvs[p] = jpegGpu_.Plane(p);
+        if (signatureEnabled_) {
+            if (f.signature.Valid()) signature_ = f.signature;
+            else signature_.Clear();
+        }
+        return FinishYuv(f, srvs);
+    }
     if (!EnsureDynamic(lumaY_, DXGI_FORMAT_R8_UNORM, static_cast<uint32_t>(f.planeWidth[0]), static_cast<uint32_t>(f.planeHeight[0])) ||
         !UploadPlane(lumaY_, f.plane[0].data(), f.planeWidth[0], static_cast<uint32_t>(f.planeWidth[0]),
             static_cast<uint32_t>(f.planeHeight[0]))) {
@@ -449,7 +467,7 @@ bool Renderer::SubmitYuv(const YuvFrame& f)
     if (signatureEnabled_)
         ComputeSignature(f.plane[0].data(), f.planeWidth[0], 1, static_cast<uint32_t>(f.planeWidth[0]),
             static_cast<uint32_t>(f.planeHeight[0]), signature_);
-    ID3D11ShaderResourceView* srvs[3] = {lumaY_.srv.Get(), neutralChroma_.Get(), neutralChroma_.Get()};
+    srvs[0] = lumaY_.srv.Get();
     if (f.planeCount == 3) {
         DynTex* planes[2] = {&planeCb_, &planeCr_};
         for (int p = 1; p < 3; ++p) {
@@ -462,6 +480,11 @@ bool Renderer::SubmitYuv(const YuvFrame& f)
             srvs[p] = planes[p - 1]->srv.Get();
         }
     }
+    return FinishYuv(f, srvs);
+}
+
+bool Renderer::FinishYuv(const YuvFrame& f, ID3D11ShaderResourceView* srvs[3])
+{
     // "Nettoyer la compression": each plane cleaned with its own steps (no GPU objects: shown as decoded).
     jpegCleanupUsed_ = false;
     if (jpegCleanup_ && f.hasQuant && csDeblock_ && deblockCb_) {

@@ -78,6 +78,30 @@ void MjpegDecoder::Run()
     tj3Destroy(tj);
 }
 
+void MjpegDecoder::MakeSignature(JpegStripDecoder& bands, YuvFrame& out)
+{
+    // Each 8x8 luma block's mean, read from its DC coefficient (LumaBlockMeans: what libjpeg-turbo's 1/8
+    // size decode gives, for a fraction of the work), on the band threads: what ComputeSignature
+    // estimates from 16 of the block's pixels.
+    const JpegGpuJob& job = out.gpu;
+    const size_t count = size_t(job.blocksW[0]) * size_t(job.blocksH[0]);
+    if (means_.size() < count) means_.resize(count);
+    const uint32_t intervals = static_cast<uint32_t>(job.intervals.size() / 2);
+    bands.RunOnAll([&](int part, int parts) {
+        LumaBlockMeans(job, intervals * uint32_t(part) / uint32_t(parts), intervals * uint32_t(part + 1) / uint32_t(parts),
+            means_.data());
+    });
+    FrameSignature& s = out.signature;
+    s.cols = out.width / 8;
+    s.rows = out.height / 8;
+    s.sums.resize(size_t(s.cols) * s.rows);
+    for (uint32_t r = 0; r < s.rows; ++r) {
+        const uint8_t* src = means_.data() + size_t(r) * size_t(job.blocksW[0]);
+        uint16_t* dst = &s.sums[size_t(r) * s.cols];
+        for (uint32_t c = 0; c < s.cols; ++c) dst[c] = static_cast<uint16_t>(src[c] * 16u);
+    }
+}
+
 bool MjpegDecoder::Decode(void* tjv, JpegStripDecoder& bands, const RawFrame& in, YuvFrame& out)
 {
     tjhandle tj = static_cast<tjhandle>(tjv);
@@ -109,15 +133,31 @@ bool MjpegDecoder::Decode(void* tjv, JpegStripDecoder& bands, const RawFrame& in
             }
             JpegInfo info;
             const bool parsed = ParseJpegInfo(data, length, info);
-            // A warning (e.g. truncated data while the signal changes) still yields a usable image.
-            ok = bands.Decode(data, length, info, subsamp, planes, strides) >= 0;
+            out.gpuDecode = gpuDecode_ && parsed && PrepareJpegGpu(data, length, info, out.gpu);
+            out.signature.Clear();
+            if (out.gpuDecode) {
+                ok = true;
+                if (wantSignature_) MakeSignature(bands, out);
+            } else {
+                // A warning (e.g. truncated data while the signal changes) still yields a usable image.
+                ok = bands.Decode(data, length, info, subsamp, planes, strides) >= 0;
+            }
+            gpuUsed_ = out.gpuDecode;
             out.hasQuant = parsed && out.planeCount == info.components;
             for (int p = 0; p < out.planeCount && out.hasQuant; ++p) out.hasQuant = info.QuantOf(p, out.quant[p]);
-            if (ok && bandsLogged_ < 0) {
+            if (ok && out.gpuDecode && bandsLogged_ < 0) {
+                bandsLogged_ = 0;
+                log::Info("MJPEG {}x{}: décodé sur la carte graphique ({} intervalles de reprise)", w, h,
+                    out.gpu.intervals.size() / 2);
+            } else if (ok && !out.gpuDecode && bandsLogged_ < 0) {
                 bandsLogged_ = bands.LastStrips();
                 log::Info("MJPEG {}x{}: décodé en {} bande(s){}", w, h, bandsLogged_,
                     bandsLogged_ > 1 ? " en parallèle" : (info.restartInterval ? "" : " (pas de marqueurs de reprise)"));
-            } else if (ok && bands.LastStrips() < bandsLogged_) {
+            } else if (ok && !out.gpuDecode && bandsLogged_ == 0) {
+                // GPU decoding, but this frame's restart markers are damaged (USB error, signal change).
+                const uint64_t n = ++oneGoFrames_;
+                if (n <= 3 || n % 600 == 0) log::Info("MJPEG: image décodée sur le processeur ({} fois), ses données sont abîmées", n);
+            } else if (ok && !out.gpuDecode && bandsLogged_ > 0 && bands.LastStrips() < bandsLogged_) {
                 // A damaged frame (USB error, signal change): decoded in one go, same picture. Logged sparingly.
                 const uint64_t n = ++oneGoFrames_;
                 if (n <= 3 || n % 600 == 0) log::Info("MJPEG: image décodée d'un seul bloc ({} fois), ses données sont abîmées", n);

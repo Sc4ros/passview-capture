@@ -45,6 +45,8 @@ struct Settings {
 
     // Advanced
     bool mjpegWithMediaFoundation = false;
+    // MJPEG decoded on the GPU (byte for byte libjpeg-turbo's picture, about 1 ms earlier); off = CPU.
+    bool mjpegGpuDecode = true;
 
     // Audio: the card's sound played on an output device. Empty ids = automatic
     // (input: the card's own audio interface, output: Windows default device).

@@ -89,6 +89,9 @@ public:
     uint64_t CapturedFrames() const { return captured_.load(); }
     uint64_t DroppedFrames() const { return droppedRaw_.load() + decoder_.DroppedFrames(); }
     uint64_t CorruptFrames() const { return decoder_.CorruptFrames(); }
+    // MJPEG on the GPU when the renderer can (see JpegGpu.h); fingerprints for GPU-decoded frames.
+    void SetJpegGpu(bool on) { decoder_.SetGpuDecode(on); }
+    void SetSignatureWanted(bool on) { decoder_.SetSignatureWanted(on); }
 
     // ICaptureSink (Media Foundation thread)
     void OnFrame(RawFrame&& frame) override;

@@ -80,6 +80,7 @@ Settings LoadSettings()
         Read(v, "fps", s.modeFps);
         Read(v, "format", s.modeFormat);
         Read(v, "mjpegWithMediaFoundation", s.mjpegWithMediaFoundation);
+        Read(v, "mjpegGpuDecode", s.mjpegGpuDecode);
     }
     if (j.contains("display") && j["display"].is_object()) {
         const json& d = j["display"];
@@ -145,6 +146,7 @@ bool SaveSettings(const Settings& s)
         {"fps", s.modeFps},
         {"format", s.modeFormat},
         {"mjpegWithMediaFoundation", s.mjpegWithMediaFoundation},
+        {"mjpegGpuDecode", s.mjpegGpuDecode},
     };
     j["display"] = {
         {"vsync", s.vsync},

@@ -747,6 +747,16 @@ void UiLayer::DrawSettingsPanel(const UiFrameInput& in, UiActions& out)
         s.mjpegWithMediaFoundation = dec == 1;
         out.videoSourceChanged = out.settingsChanged = true;
     }
+    if (!s.mjpegWithMediaFoundation) {
+        ImGui::Dummy(ImVec2(0, S(4)));
+        ImGui::BeginGroup();
+        SettingLabel("Décompresser sur la carte graphique",
+            "Même image, prête environ 1 ms plus tôt. À couper seulement si l'image MJPEG s'affiche mal.");
+        ImGui::EndGroup();
+        const float sw = ImGui::GetFrameHeight() * 0.82f * 1.75f;
+        ImGui::SameLine(full - sw);
+        if (ToggleSwitch("##jpeggpu", &s.mjpegGpuDecode)) out.settingsChanged = true;
+    }
     ImGui::Dummy(ImVec2(0, S(4)));
     ImGui::BeginGroup();
     SettingLabel("Chercher les nouvelles versions", "Au démarrage, demande à GitHub si une version plus récente existe. Rien d'autre n'est envoyé.");

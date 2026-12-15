@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <thread>
 #include <vector>
 
@@ -21,6 +22,14 @@ struct JpegInfo {
     bool quantPresent[4]{};
     bool sequential = false;     // baseline or extended sequential, Huffman coded (not progressive)
     int restartInterval = 0;     // MCUs per restart interval, 0 = no restart markers
+    int componentId[3]{};        // as numbered by the frame header
+    // Huffman tables as the JPEG defines them (class 0 = DC, 1 = AC; up to 4 of each):
+    // huffBits[n] = number of codes of length n (1..16), then the symbols in code order.
+    uint8_t huffBits[2][4][17]{};
+    uint8_t huffVals[2][4][256]{};
+    bool huffPresent[2][4]{};
+    int dcSel[3]{}, acSel[3]{};  // Huffman tables of each component in the (first) scan
+    bool scanBaseline = false;   // the scan holds every component, all 64 coefficients, no refinement
     size_t sofHeightOffset = 0;  // byte offset of the frame header's height field
     size_t scanStart = 0;        // first entropy-coded byte (just after the scan header)
 
@@ -45,11 +54,15 @@ public:
     JpegStripDecoder& operator=(const JpegStripDecoder&) = delete;
 
     // planes/strides: as tj3DecompressToYUVPlanes8 for the whole picture (subsamp: TJSAMP_*).
+    // scale: 1, or 8 for one value per 8x8 block (libjpeg-turbo then only uses each block's DC
+    // coefficient: each value is its block's mean, and the planes are 8 times smaller each way).
     // Returns 0 = decoded, 1 = decoded with a warning (still usable), -1 = failed.
     int Decode(const uint8_t* data, size_t size, const JpegInfo& info, int subsamp, uint8_t* const planes[3],
-        const int strides[3]);
+        const int strides[3], int scale = 1);
 
     int LastStrips() const { return lastStrips_; } // strips used by the last Decode (1 = one go)
+    // Runs fn(part, parts) once per thread (the caller's included), all at once; returns when all are done.
+    void RunOnAll(const std::function<void(int part, int parts)>& fn);
     const char* LastError() const { return lastError_; }
 
 private:
@@ -63,6 +76,8 @@ private:
         HANDLE start = nullptr, done = nullptr;
         void* tj = nullptr;
         Strip* job = nullptr;
+        const std::function<void(int, int)>* fn = nullptr; // RunOnAll's work instead of a strip
+        int part = 0, parts = 1;
     };
 
     int DecodeOne(void* tj, const uint8_t* data, size_t size, uint8_t* const planes[3], const int strides[3]);
@@ -75,6 +90,7 @@ private:
     std::vector<Strip> strips_;
     const int* strides_ = nullptr;
     std::atomic<bool> stop_{false};
+    int scale_ = 1;
     int lastStrips_ = 0;
     const char* lastError_ = "";
 };

@@ -83,12 +83,27 @@ bool ParseJpegInfo(const uint8_t* d, size_t n, JpegInfo& info)
             for (int c = 0; c < info.components; ++c) {
                 info.hSamp[c] = p[7 + 3 * c] >> 4;
                 info.vSamp[c] = p[7 + 3 * c] & 15;
+                info.componentId[c] = p[6 + 3 * c];
                 info.quantSel[c] = p[8 + 3 * c];
                 if (info.quantSel[c] > 3 || info.hSamp[c] < 1 || info.vSamp[c] < 1) return false;
             }
             info.sequential = m == 0xC0 || m == 0xC1;
             info.sofHeightOffset = i + 5;
             frame = true;
+        } else if (m == 0xC4) { // Huffman tables
+            size_t j = 0;
+            while (j < plen) {
+                const int cls = p[j] >> 4, table = p[j] & 15;
+                if (cls > 1 || table > 3 || j + 17 > plen) return false;
+                int count = 0;
+                for (int k = 1; k <= 16; ++k) count += p[j + k];
+                if (count > 256 || j + 17 + size_t(count) > plen) return false;
+                info.huffBits[cls][table][0] = 0;
+                for (int k = 1; k <= 16; ++k) info.huffBits[cls][table][k] = p[j + k];
+                std::memcpy(info.huffVals[cls][table], p + j + 17, size_t(count));
+                info.huffPresent[cls][table] = true;
+                j += 17 + size_t(count);
+            }
         } else if (m == 0xDD) { // restart interval
             if (plen < 2) return false;
             info.restartInterval = (p[0] << 8) | p[1];
@@ -96,6 +111,19 @@ bool ParseJpegInfo(const uint8_t* d, size_t n, JpegInfo& info)
             if (!frame || plen < 1) return false;
             // Strips need one scan holding every component (interleaved).
             if (p[0] != info.components) info.sequential = false;
+            const size_t ns = p[0];
+            if (ns == size_t(info.components) && plen >= 1 + 2 * ns + 3) {
+                bool all = true;
+                for (size_t k = 0; k < ns && all; ++k) {
+                    const int c = static_cast<int>(k);
+                    all = p[1 + 2 * k] == info.componentId[c]; // the scan lists the components in frame order
+                    info.dcSel[c] = p[2 + 2 * k] >> 4;
+                    info.acSel[c] = p[2 + 2 * k] & 15;
+                    all = all && info.dcSel[c] < 4 && info.acSel[c] < 4;
+                }
+                const uint8_t* q = p + 1 + 2 * ns; // spectral selection 0..63, no successive approximation
+                info.scanBaseline = all && q[0] == 0 && q[1] == 63 && q[2] == 0;
+            }
             info.scanStart = i + 2 + len;
             return info.width > 0 && info.height > 0;
         }
@@ -140,8 +168,12 @@ void JpegStripDecoder::WorkerLoop(Worker& w)
     for (;;) {
         WaitForSingleObject(w.start, INFINITE);
         if (stop_) return;
-        Strip* s = w.job;
-        s->result = DecodeOne(w.tj, s->jpeg.data(), s->jpeg.size(), s->planes, strides_);
+        if (w.fn) {
+            (*w.fn)(w.part, w.parts);
+        } else {
+            Strip* s = w.job;
+            s->result = DecodeOne(w.tj, s->jpeg.data(), s->jpeg.size(), s->planes, strides_);
+        }
         SetEvent(w.done);
     }
 }
@@ -150,6 +182,7 @@ int JpegStripDecoder::DecodeOne(void* tjv, const uint8_t* data, size_t size, uin
 {
     tjhandle tj = static_cast<tjhandle>(tjv);
     if (!tj || tj3DecompressHeader(tj, data, size) != 0) return -1;
+    if (tj3SetScalingFactor(tj, tjscalingfactor{1, scale_}) != 0) return -1;
     unsigned char* dst[3] = {planes[0], planes[1], planes[2]};
     int st[3] = {strides[0], strides[1], strides[2]};
     if (tj3DecompressToYUVPlanes8(tj, data, size, dst, st) == 0) return 0;
@@ -265,18 +298,38 @@ bool JpegStripDecoder::Split(const uint8_t* data, size_t size, const JpegInfo& i
         s.jpeg.push_back(0xD9);
         for (int p = 0; p < 3; ++p) {
             const int rowsPerMcu = planeCount == 1 ? 8 : 8 * info.vSamp[p];
-            s.planes[p] = p < planeCount && planes[p] ? planes[p] + size_t(r0) * rowsPerMcu * size_t(strides[p]) : nullptr;
+            s.planes[p] = p < planeCount && planes[p] ? planes[p] + size_t(r0) * (rowsPerMcu / scale_) * size_t(strides[p]) : nullptr;
         }
         s.result = -1;
     }
     return true;
 }
 
+void JpegStripDecoder::RunOnAll(const std::function<void(int, int)>& fn)
+{
+    std::vector<Worker*> ready;
+    for (Worker& w : workers_)
+        if (w.thread.joinable()) ready.push_back(&w);
+    const int parts = static_cast<int>(ready.size()) + 1;
+    for (int k = 0; k < parts - 1; ++k) {
+        ready[size_t(k)]->fn = &fn;
+        ready[size_t(k)]->part = k + 1;
+        ready[size_t(k)]->parts = parts;
+        SetEvent(ready[size_t(k)]->start);
+    }
+    fn(0, parts);
+    for (Worker* w : ready) {
+        WaitForSingleObject(w->done, INFINITE);
+        w->fn = nullptr;
+    }
+}
+
 int JpegStripDecoder::Decode(const uint8_t* data, size_t size, const JpegInfo& info, int subsamp,
-    uint8_t* const planes[3], const int strides[3])
+    uint8_t* const planes[3], const int strides[3], int scale)
 {
     lastError_ = "";
     strides_ = strides;
+    scale_ = scale == 8 ? 8 : 1;
     if (Split(data, size, info, subsamp, planes, strides)) {
         const size_t bands = strips_.size();
         for (size_t k = 1; k < bands; ++k) {

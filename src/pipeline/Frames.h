@@ -10,6 +10,8 @@
 #include <vector>
 
 #include "capture/CaptureTypes.h"
+#include "pipeline/JpegGpu.h"
+#include "render/FrameSignature.h"
 
 namespace pv {
 
@@ -39,6 +41,10 @@ struct YuvFrame {
     // The JPEG's quantization steps of each plane, natural order ("Nettoyer la compression").
     float quant[3][64]{};
     bool hasQuant = false;
+    // Decoded on the GPU instead (see JpegGpu.h): the planes above stay empty, the renderer decodes gpu.
+    bool gpuDecode = false;
+    JpegGpuJob gpu;
+    FrameSignature signature; // made from the JPEG's block means when the renderer wants one, else empty
     uint64_t seq = 0;
     int64_t tArrival = 0;
     int64_t tDevice = 0;

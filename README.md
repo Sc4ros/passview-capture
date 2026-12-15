@@ -125,10 +125,14 @@ La caméra virtuelle ne transporte que l'image. Pour le son dans OBS :
 - **Nettoyer la compression** (Affichage, activé par défaut) : les cartes USB 2.0 ne peuvent pas
   envoyer l'image brute en 1080p60, alors elles la compressent en JPEG, comme une photo : petits
   carrés, contours qui bavent. PassView prend alors ce JPEG lui-même (au lieu de la version que Windows
-  en décode), le décompresse en 6 morceaux en parallèle et en efface les défauts sur la carte graphique
-  (≈ 1 ms), sans jamais s'éloigner de ce que la carte a envoyé. Mesuré avec les tables JPEG d'une vraie
+  en décode), le décompresse sur la carte graphique et en efface les défauts (≈ 1 ms), sans jamais
+  s'éloigner de ce que la carte a envoyé. Mesuré avec les tables JPEG d'une vraie
   carte sur 13 images : 0,7 dB plus proche de l'image d'origine en moyenne, jamais moins. Sans effet sur les cartes
   qui envoient l'image sans compression (USB 3).
+- **Décompresser sur la carte graphique** (Avancé, activé par défaut) : le JPEG de la carte est
+  décompressé par la carte graphique, au lieu du processeur. L'image est la même, à l'octet près, mais
+  elle est prête environ 1 ms plus tôt (0,6 ms avec la VSync). Les images abîmées repassent toutes
+  seules par le processeur.
 - **Plage de couleurs** : si les noirs paraissent gris ou les ombres bouchées, essaie Limitée/Complète.
 - **Audio** : entrée « Automatique » = l'entrée audio qui appartient physiquement à ta carte ;
   sortie « par défaut » suit Windows quand tu changes de casque.
@@ -273,7 +277,7 @@ Works with any console and any UVC (driverless) capture card.
   original picture.
 - **JPEG cleanup (on by default)**: a USB 2.0 card cannot carry 1080p60 uncompressed, so it sends
   JPEG; the NV12 it seems to offer is Windows decoding that JPEG. PassView takes the card's JPEG itself,
-  decodes it in 6 bands at once and removes its 8x8 squares and ringing on the GPU (≈ 1 ms) without
+  decodes it on the GPU and removes its 8x8 squares and ringing there (≈ 1 ms) without
   moving away from what the card sent (Settings › Display › Nettoyer la compression). No effect on cards
   that send uncompressed pictures.
 
@@ -413,9 +417,12 @@ picture: `fgtest <background.jpg> <cut.jpg> <output folder> [w=1920 h=1080 speed
 ### How it works (short)
 
 - **Capture**: Media Foundation Source Reader in asynchronous low-latency mode; NV12/YUY2 frames go
-  straight to the GPU, MJPEG is decoded with libjpeg-turbo, in bands on several threads when the card
-  puts restart markers in its JPEG (each band is then a JPEG of its own: same bytes as a one-thread
-  decode). The USB link speed is read from the hub: on USB 2.0, an NV12/YUY2 mode bigger than the link
+  straight to the GPU. MJPEG with a restart marker every few MCUs (USB 2.0 cards) is decoded on the GPU:
+  the CPU only finds where each restart interval starts, one GPU thread decodes each interval's Huffman
+  codes and libjpeg-turbo's own integer inverse DCT (jidctint.c) runs in a compute shader, so the
+  planes are byte for byte libjpeg-turbo's, about 1 ms sooner. Other MJPEG (and any damaged frame) is
+  decoded with libjpeg-turbo, in bands on several threads when the card puts restart markers in its
+  JPEG (each band is then a JPEG of its own: same bytes as a one-thread decode). The USB link speed is read from the hub: on USB 2.0, an NV12/YUY2 mode bigger than the link
   can carry is Windows' decode of the card's MJPEG, so the MJPEG mode is taken instead.
 - **Display**: Direct3D 11 flip-discard swap chain with tearing and a frame-latency waitable object;
   YUV → RGB in a pixel shader (half-resolution colour is rebuilt from each pixel's brightness, so

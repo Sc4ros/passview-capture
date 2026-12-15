@@ -46,6 +46,11 @@ passview_compile_shaders(
     ENTRIES  CSDeblock:cs_5_0
     OUT_HEADERS PASSVIEW_DEBLOCK_SHADER_HEADERS)
 passview_compile_shaders(
+    SOURCE   "${CMAKE_CURRENT_SOURCE_DIR}/src/render/JpegDecode.hlsl"
+    OUTPUT_DIR "${PASSVIEW_SHADER_DIR}"
+    ENTRIES  CSJpegHuffman:cs_5_0 CSJpegIdct:cs_5_0
+    OUT_HEADERS PASSVIEW_JPEG_SHADER_HEADERS)
+passview_compile_shaders(
     SOURCE   "${CMAKE_CURRENT_SOURCE_DIR}/src/render/Rife.hlsl"
     OUTPUT_DIR "${PASSVIEW_SHADER_DIR}"
     ENTRIES  CSRifeDown:cs_5_0 CSRifeOverlay:cs_5_0 CSRifeWarp:cs_5_0
@@ -117,6 +122,8 @@ add_executable(PassView WIN32
     src/pipeline/LatencyStats.cpp
     src/pipeline/DisplayTracker.cpp
     src/pipeline/LatencyStats.h
+    src/pipeline/JpegGpu.cpp
+    src/pipeline/JpegGpu.h
     src/pipeline/JpegStrips.cpp
     src/pipeline/JpegStrips.h
     src/pipeline/MjpegDecoder.cpp
@@ -127,6 +134,9 @@ add_executable(PassView WIN32
     src/render/Cadence.cpp
     src/render/Cadence.h
     src/render/Deblock.hlsl
+    src/render/JpegDecode.hlsl
+    src/render/JpegGpuDecoder.cpp
+    src/render/JpegGpuDecoder.h
     src/render/FrameGen.h
     src/render/FrameSignature.cpp
     src/render/FrameSignature.h
@@ -167,9 +177,10 @@ add_executable(PassView WIN32
     ${PASSVIEW_SHADER_HEADERS}
     ${PASSVIEW_RIFE_SHADER_HEADERS}
     ${PASSVIEW_CAMERA_SHADER_HEADERS}
-    ${PASSVIEW_DEBLOCK_SHADER_HEADERS})
+    ${PASSVIEW_DEBLOCK_SHADER_HEADERS}
+    ${PASSVIEW_JPEG_SHADER_HEADERS})
 
-set_source_files_properties(src/render/Shaders.hlsl src/render/Rife.hlsl src/render/Deblock.hlsl src/vcam/CameraPack.hlsl
+set_source_files_properties(src/render/Shaders.hlsl src/render/Rife.hlsl src/render/Deblock.hlsl src/render/JpegDecode.hlsl src/vcam/CameraPack.hlsl
     PROPERTIES HEADER_FILE_ONLY TRUE)
 
 target_include_directories(PassView PRIVATE src "${PASSVIEW_SHADER_DIR}")
@@ -223,7 +234,8 @@ if(PASSVIEW_BUILD_TOOLS)
     # Offline check of frame generation (synthetic 30 fps game, PSNR against the true picture).
     add_executable(fgtest tools/fgtest/fgtest.cpp src/render/Cadence.cpp src/render/FrameGen.cpp src/render/FrameSignature.cpp src/pipeline/DisplayTracker.cpp
         src/render/RifeModel.rc src/util/HResult.cpp src/util/Log.cpp src/util/Threading.cpp src/pipeline/JpegStrips.cpp
-        ${PASSVIEW_RIFE_SHADER_HEADERS} ${PASSVIEW_SHADER_HEADERS} ${PASSVIEW_DEBLOCK_SHADER_HEADERS})
+        src/pipeline/JpegGpu.cpp src/render/JpegGpuDecoder.cpp
+        ${PASSVIEW_RIFE_SHADER_HEADERS} ${PASSVIEW_SHADER_HEADERS} ${PASSVIEW_DEBLOCK_SHADER_HEADERS} ${PASSVIEW_JPEG_SHADER_HEADERS})
     target_include_directories(fgtest PRIVATE src "${PASSVIEW_SHADER_DIR}")
     target_compile_definitions(fgtest PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
     target_compile_options(fgtest PRIVATE /W4 /permissive- /utf-8 /MP)
