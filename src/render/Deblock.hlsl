@@ -5,16 +5,18 @@
 // Method: re-application of JPEG on shifted grids (Nosratinia, "Enhancement of JPEG-compressed images by
 // re-application of JPEG", 2001; the idea behind FFmpeg's spp filter), then projection onto the
 // quantization constraint set:
-//  1. on 4 grids shifted by (0,0), (4,4), (6,2) and (2,6) pixels, each 8x8 block's DCT coefficients
-//     smaller than 0.4 x the card's quantization step are dropped: the block edges and the ringing of the
-//     real grid are high-frequency noise on a shifted grid. The 4 results are averaged.
+//  1. on 8 grids shifted by (0,0), (4,4), (0,4), (4,0), (2,2), (6,6), (6,2) and (2,6) pixels, each 8x8
+//     block's DCT coefficients smaller than 0.4 x the card's quantization step are dropped: the block edges
+//     and the ringing of the real grid are high-frequency noise on a shifted grid. The 8 results are averaged.
 //  2. on the JPEG's own grid, each coefficient of that average is kept within half a quantization step of
 //     the decoded one. The card rounded each coefficient to the nearest step, so the result is still a
 //     picture that gives exactly the JPEG the card sent: no detail it kept can be erased.
-// Measured with a card's own JPEG (its quantization tables, 4:2:2, a restart marker every MCU) of 7
-// pictures, games and synthetic: 0.68 dB closer to the original on average (RGB), 0.36 dB at worst, never
-// further; 8 grids would give 0.75 dB for 60 % more work, 16 grids 0.77 dB. 0.41 ms of GPU work for the
-// 3 planes of a 1080p 4:2:2 picture (Radeon RX 9060 XT).
+// Measured through this shader with a card's own JPEG (its quantization tables, 4:2:2, a restart marker
+// every MCU) of 13 pictures, 8 from games: 0.70 dB closer to the original on average (RGB), 0.38 dB at
+// worst, never further. 4 grids gave 0.63 dB for 0.26 ms less; 16 would add about 0.04 dB; 0.4 x the step
+// is the best threshold (0.3 to 0.8 tried); a second, Wiener pass and luma-guided colour planes were no
+// better. 0.68 ms of GPU work for the 3 planes of a 1080p 4:2:2 picture (Radeon RX 9060 XT), about 1 ms
+// inside PassView, where the GPU runs at lower clocks.
 //
 // One thread group cleans a 32x32 tile: it reads 48x48 pixels around it (mirrored at the picture's edges)
 // once, runs the shifts one after the other on the 5x5 blocks that cover the tile, adds each result into
@@ -43,8 +45,8 @@ static const float kDct[64] = { // orthonormal DCT-II, kDct[u * 8 + k] = c(u) co
      0.097545161, -0.277785117,  0.415734806, -0.490392640,  0.490392640, -0.415734806,  0.277785117, -0.097545161,
 };
 
-static const uint kShifts = 4;
-static const int2 kShift[kShifts] = {int2(0, 0), int2(4, 4), int2(6, 2), int2(2, 6)};
+static const uint kShifts = 8;
+static const int2 kShift[kShifts] = {int2(0, 0), int2(4, 4), int2(0, 4), int2(4, 0), int2(2, 2), int2(6, 6), int2(6, 2), int2(2, 6)};
 
 static const uint kInStride = 49;   // gIn: 48 rows of 48 pixels (tile origin - 8)
 static const uint kWorkStride = 41; // gWork: 40 rows of 40 (one shift's 5x5 blocks), then 2 x 32 rows of 32

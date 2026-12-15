@@ -126,8 +126,8 @@ La caméra virtuelle ne transporte que l'image. Pour le son dans OBS :
   envoyer l'image brute en 1080p60, alors elles la compressent en JPEG, comme une photo : petits
   carrés, contours qui bavent. PassView prend alors ce JPEG lui-même (au lieu de la version que Windows
   en décode), le décompresse en 6 morceaux en parallèle et en efface les défauts sur la carte graphique
-  (≈ 0,4 ms), sans jamais s'éloigner de ce que la carte a envoyé. Mesuré avec les tables JPEG d'une vraie
-  carte : 0,7 dB plus proche de l'image d'origine en moyenne, jamais moins. Sans effet sur les cartes
+  (≈ 1 ms), sans jamais s'éloigner de ce que la carte a envoyé. Mesuré avec les tables JPEG d'une vraie
+  carte sur 13 images : 0,7 dB plus proche de l'image d'origine en moyenne, jamais moins. Sans effet sur les cartes
   qui envoient l'image sans compression (USB 3).
 - **Plage de couleurs** : si les noirs paraissent gris ou les ombres bouchées, essaie Limitée/Complète.
 - **Audio** : entrée « Automatique » = l'entrée audio qui appartient physiquement à ta carte ;
@@ -273,7 +273,7 @@ Works with any console and any UVC (driverless) capture card.
   original picture.
 - **JPEG cleanup (on by default)**: a USB 2.0 card cannot carry 1080p60 uncompressed, so it sends
   JPEG; the NV12 it seems to offer is Windows decoding that JPEG. PassView takes the card's JPEG itself,
-  decodes it in 6 bands at once and removes its 8x8 squares and ringing on the GPU (≈ 0.4 ms) without
+  decodes it in 6 bands at once and removes its 8x8 squares and ringing on the GPU (≈ 1 ms) without
   moving away from what the card sent (Settings › Display › Nettoyer la compression). No effect on cards
   that send uncompressed pictures.
 

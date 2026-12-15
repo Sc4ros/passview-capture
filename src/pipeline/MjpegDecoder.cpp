@@ -19,6 +19,8 @@ void MjpegDecoder::Start(HANDLE frameReady)
     stop_ = false;
     dropped_ = 0;
     corrupt_ = 0;
+    bandsLogged_ = -1;
+    oneGoFrames_ = 0;
     input_.Clear();
     output_.Reset();
     wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -111,10 +113,14 @@ bool MjpegDecoder::Decode(void* tjv, JpegStripDecoder& bands, const RawFrame& in
             ok = bands.Decode(data, length, info, subsamp, planes, strides) >= 0;
             out.hasQuant = parsed && out.planeCount == info.components;
             for (int p = 0; p < out.planeCount && out.hasQuant; ++p) out.hasQuant = info.QuantOf(p, out.quant[p]);
-            if (ok && bands.LastStrips() != bandsLogged_) {
+            if (ok && bandsLogged_ < 0) {
                 bandsLogged_ = bands.LastStrips();
                 log::Info("MJPEG {}x{}: décodé en {} bande(s){}", w, h, bandsLogged_,
                     bandsLogged_ > 1 ? " en parallèle" : (info.restartInterval ? "" : " (pas de marqueurs de reprise)"));
+            } else if (ok && bands.LastStrips() < bandsLogged_) {
+                // A damaged frame (USB error, signal change): decoded in one go, same picture. Logged sparingly.
+                const uint64_t n = ++oneGoFrames_;
+                if (n <= 3 || n % 600 == 0) log::Info("MJPEG: image décodée d'un seul bloc ({} fois), ses données sont abîmées", n);
             }
         }
     }

@@ -601,7 +601,7 @@ void UiLayer::DrawSettingsPanel(const UiFrameInput& in, UiActions& out)
     SettingLabel("Nettoyer la compression",
         "Les cartes USB 2.0 compressent l'image en JPEG, comme une photo : petits carrés, contours qui "
         "bavent. PassView reçoit alors ce JPEG lui-même et en efface les défauts sur la carte graphique "
-        "(≈ 0,5 ms de calcul), sans jamais s'éloigner de ce que la carte a envoyé. Ne change rien pour les "
+        "(≈ 1 ms de calcul), sans jamais s'éloigner de ce que la carte a envoyé. Ne change rien pour les "
         "cartes qui envoient l'image sans compression (USB 3).");
     ImGui::EndGroup();
     {

@@ -45,7 +45,8 @@ private:
     std::atomic<uint64_t> dropped_{0};
     std::atomic<uint64_t> corrupt_{0};
     std::atomic<double> lastDecodeMs_{0.0};
-    int bandsLogged_ = -1; // bands of the last decode, logged when it changes
+    int bandsLogged_ = -1;     // bands of the first decode of this stream (logged once)
+    uint64_t oneGoFrames_ = 0; // later frames decoded in one go instead (damaged restart markers)
 };
 
 } // namespace pv
