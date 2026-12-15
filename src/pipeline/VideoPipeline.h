@@ -10,6 +10,7 @@
 #include <thread>
 #include <vector>
 
+#include "capture/UsbLink.h"
 #include "capture/MfCapture.h"
 #include "capture/TestSource.h"
 #include "pipeline/Frames.h"
@@ -31,10 +32,14 @@ struct PipelineConfig {
     std::wstring deviceName;          // fallback when the link changed (other USB port), or --device
     std::optional<ModeRequest> mode;  // empty = best mode
     bool decodeMjpegWithMediaFoundation = false;
+    // "Nettoyer la compression": on a USB 2.0 card, PassView takes the card's MJPEG instead of the NV12
+    // Windows decodes from it (see PickBestMode), so that the renderer can clean the JPEG.
+    bool cardJpeg = true;
     // --test-source: a synthetic card instead of a real one (see TestSource).
     std::wstring testPattern;
     bool testMjpeg = false, testMjpegNoisy = false;
     double testFps = 60.0; // real rate of the test source (a card's "60" is often 59.93)
+    std::wstring testJpegDir; // --test-jpeg-dir: the test source sends these JPEG files (a card's MJPEG)
 };
 
 struct PipelineStatus {
@@ -45,6 +50,7 @@ struct PipelineStatus {
     std::optional<VideoMode> bestMode; // what "Automatic" picks on this device
     PixelFormat deliveredFormat = PixelFormat::Unknown;
     std::string decoder;  // "aucun", "libjpeg-turbo", "Media Foundation"
+    UsbSpeed usb = UsbSpeed::Unknown; // link of the open card
     std::string message;  // human-readable detail for the UI
 };
 

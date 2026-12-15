@@ -598,6 +598,49 @@ void UiLayer::DrawSettingsPanel(const UiFrameInput& in, UiActions& out)
 
     ImGui::Dummy(ImVec2(0, S(4)));
     ImGui::BeginGroup();
+    SettingLabel("Nettoyer la compression",
+        "Les cartes USB 2.0 compressent l'image en JPEG, comme une photo : petits carrés, contours qui "
+        "bavent. PassView reçoit alors ce JPEG lui-même et en efface les défauts sur la carte graphique "
+        "(≈ 0,5 ms de calcul), sans jamais s'éloigner de ce que la carte a envoyé. Ne change rien pour les "
+        "cartes qui envoient l'image sans compression (USB 3).");
+    ImGui::EndGroup();
+    {
+        const float sw = ImGui::GetFrameHeight() * 0.82f * 1.75f;
+        ImGui::SameLine(full - sw);
+        if (ToggleSwitch("##jpegclean", &s.jpegCleanup)) {
+            out.settingsChanged = true;
+            // On USB 2.0 the card's mode changes (its JPEG, or Windows' decode of it): reopen it.
+            if (in.status && CompressesOverUsb(in.status->usb)) out.videoSourceChanged = true;
+        }
+    }
+    if (s.jpegCleanup && in.status && in.status->state == PipelineState::Streaming) {
+        ImGui::Dummy(ImVec2(0, S(2)));
+        const VideoMode& m = in.status->mode;
+        const bool raw = m.format == PixelFormat::NV12 || m.format == PixelFormat::YUY2;
+        const double bytes = double(m.width) * m.height * (m.format == PixelFormat::YUY2 ? 2.0 : 1.5) * m.Fps();
+        const bool windowsDecodes = CompressesOverUsb(in.status->usb) && raw && bytes > kUsb2BytesPerSecond;
+        const char* state =
+            in.jpegCleaned                                                       ? "Actif : ta carte envoie du JPEG, ses défauts sont effacés."
+            : m.format == PixelFormat::MJPEG && in.status->decoder == "Media Foundation"
+                ? "Inactif : le décodeur MJPEG « Media Foundation » est choisi (Avancé). Le nettoyage marche avec celui de PassView."
+            : windowsDecodes ? "Inactif : ce mode est décompressé par Windows. Mets la résolution sur « Automatique »."
+                             : "Rien à nettoyer : ta carte envoie l'image sans compression.";
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const ImVec4 led = in.jpegCleaned ? color::Good : color::TextFaint;
+        Led(ImGui::GetWindowDrawList(), ImVec2(p.x + S(5), p.y + ImGui::GetTextLineHeight() * 0.5f), S(3.5f), U32(led),
+            in.jpegCleaned);
+        ImGui::SetCursorScreenPos(ImVec2(p.x + S(16), p.y));
+        ImGui::PushFont(nullptr, size::Small);
+        ImGui::PushStyleColor(ImGuiCol_Text, color::TextDim);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + full - S(16));
+        ImGui::TextWrapped("%s", state);
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+        ImGui::PopFont();
+    }
+
+    ImGui::Dummy(ImVec2(0, S(4)));
+    ImGui::BeginGroup();
     SettingLabel("VSync", "Désactivée = latence minimale (recommandé). Active-la seulement si tu vois des déchirures gênantes.");
     ImGui::EndGroup();
     {

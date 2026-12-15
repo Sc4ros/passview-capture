@@ -122,6 +122,13 @@ La caméra virtuelle ne transporte que l'image. Pour le son dans OBS :
   FidelityFX CAS, images générées comprises. Les bords et les petits détails ressortent, les zones
   unies restent propres. ≈ 0,1 ms de calcul, aucune latence en plus ; 50 % est un bon départ. La
   caméra virtuelle reçoit l'image d'origine.
+- **Nettoyer la compression** (Affichage, activé par défaut) : les cartes USB 2.0 ne peuvent pas
+  envoyer l'image brute en 1080p60, alors elles la compressent en JPEG, comme une photo : petits
+  carrés, contours qui bavent. PassView prend alors ce JPEG lui-même (au lieu de la version que Windows
+  en décode), le décompresse en 6 morceaux en parallèle et en efface les défauts sur la carte graphique
+  (≈ 0,4 ms), sans jamais s'éloigner de ce que la carte a envoyé. Mesuré avec les tables JPEG d'une vraie
+  carte : 0,7 dB plus proche de l'image d'origine en moyenne, jamais moins. Sans effet sur les cartes
+  qui envoient l'image sans compression (USB 3).
 - **Plage de couleurs** : si les noirs paraissent gris ou les ombres bouchées, essaie Limitée/Complète.
 - **Audio** : entrée « Automatique » = l'entrée audio qui appartient physiquement à ta carte ;
   sortie « par défaut » suit Windows quand tu changes de casque.
@@ -198,6 +205,7 @@ elle, Affichage l'indique et les images passent telles quelles. Si une image cal
 | Pas de son | Vérifie le réglage Audio. Windows : **Paramètres → Confidentialité et sécurité → Microphone → Autoriser les applications de bureau** doit être activé (l'entrée de la carte est vue comme un micro). |
 | Couleurs délavées / trop contrastées | Réglages → Plage de couleurs. |
 | Image saccadée | Mets la carte en 1080p60 (pas 4K30). Si la carte n'offre que du MJPEG, essaie « Décodeur MJPEG : Media Foundation ». |
+| Image un peu pixelisée (petits carrés) | La carte est en USB 2.0 et compresse l'image : laisse « Nettoyer la compression » activé. Une carte USB 3, branchée sur un port USB 3, envoie l'image sans compression. |
 | « Media Foundation n'est pas disponible » | Windows « N » : installe le *Media Feature Pack* (Paramètres → Applications → Fonctionnalités facultatives). |
 
 Fichiers utiles :
@@ -220,7 +228,8 @@ dossier et `%APPDATA%\PassView`. PassView n'écrit rien d'autre sur ton PC.
 PassView.exe [--device <nom>] [--mode 1920x1080@60[:nv12|yuy2|mjpeg]] [--fullscreen] [--vsync] [--stats]
              [--list-modes] [--run-seconds N] [--mjpeg-decoder turbo|mf] [--frame-gen on|off]
              [--camera-install user|machine [nom]] [--camera-uninstall user|machine]
-             [--test-source <motif>] [--test-mjpeg | --test-mjpeg-noisy]
+             [--test-source <motif>] [--test-mjpeg | --test-mjpeg-noisy] [--test-jpeg-dir <dossier>]
+             [--nettoyage on|off]
 ```
 
 `--run-seconds 10` mesure la latence pendant 10 s, écrit un résumé dans le journal et exporte un CSV.
@@ -262,6 +271,11 @@ Works with any console and any UVC (driverless) capture card.
 - **Sharpness (option)**: AMD FidelityFX CAS on screen, generated frames included (Settings ›
   Display › Netteté). About 0.1 ms of GPU work, no added latency. The virtual camera gets the
   original picture.
+- **JPEG cleanup (on by default)**: a USB 2.0 card cannot carry 1080p60 uncompressed, so it sends
+  JPEG; the NV12 it seems to offer is Windows decoding that JPEG. PassView takes the card's JPEG itself,
+  decodes it in 6 bands at once and removes its 8x8 squares and ringing on the GPU (≈ 0.4 ms) without
+  moving away from what the card sent (Settings › Display › Nettoyer la compression). No effect on cards
+  that send uncompressed pictures.
 
 ### Install
 
@@ -357,6 +371,7 @@ Sync Offset* to 0–50 ms. Leave OBS audio monitoring off (PassView already play
 | No `PassView Camera` in OBS | Settings → Virtual camera → *Install*, restart OBS. For apps running as another user or elevated: *Install for all accounts (admin)*. |
 | No sound | Check the Audio settings and *Settings → Privacy & security → Microphone → Let desktop apps access your microphone*. |
 | Washed-out colours | Settings → Colour range. |
+| Slightly blocky picture | The card is on USB 2.0 and compresses the picture: keep "Nettoyer la compression" on. A USB 3 card on a USB 3 port sends it uncompressed. |
 | "Media Foundation is not available" | Windows "N" editions: install the *Media Feature Pack*. |
 
 Settings: `%APPDATA%\PassView\settings.json` · log: `%APPDATA%\PassView\logs\passview.log` (one summary
@@ -398,10 +413,15 @@ picture: `fgtest <background.jpg> <cut.jpg> <output folder> [w=1920 h=1080 speed
 ### How it works (short)
 
 - **Capture**: Media Foundation Source Reader in asynchronous low-latency mode; NV12/YUY2 frames go
-  straight to the GPU, MJPEG is decoded with libjpeg-turbo.
+  straight to the GPU, MJPEG is decoded with libjpeg-turbo, in bands on several threads when the card
+  puts restart markers in its JPEG (each band is then a JPEG of its own: same bytes as a one-thread
+  decode). The USB link speed is read from the hub: on USB 2.0, an NV12/YUY2 mode bigger than the link
+  can carry is Windows' decode of the card's MJPEG, so the MJPEG mode is taken instead.
 - **Display**: Direct3D 11 flip-discard swap chain with tearing and a frame-latency waitable object;
-  YUV → RGB in a pixel shader (NV12's half-resolution colour is rebuilt from each pixel's brightness, so
-  coloured edges stay sharp); presented the moment a frame arrives.
+  YUV → RGB in a pixel shader (half-resolution colour is rebuilt from each pixel's brightness, so
+  coloured edges stay sharp); decoded MJPEG is first cleaned by a compute shader (DCT thresholding on
+  shifted grids, then each coefficient kept within half of the card's quantization step of the decoded
+  one); presented the moment a frame arrives.
 - **Virtual camera**: a DirectShow source filter (`PassViewCamera.dll`) built on
   [Softcam](https://github.com/tshino/softcam). After `Present`, a compute shader packs the frame to
   BGR24; a separate thread reads it back and writes it to shared memory, so the game window never waits.

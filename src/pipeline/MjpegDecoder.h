@@ -6,11 +6,13 @@
 #include <thread>
 
 #include "pipeline/Frames.h"
+#include "pipeline/JpegStrips.h"
 
 namespace pv {
 
 // Dedicated thread that always decodes the NEWEST compressed frame (older ones are
-// skipped, never queued) with libjpeg-turbo (SIMD), straight to planar YCbCr.
+// skipped, never queued) with libjpeg-turbo (SIMD), straight to planar YCbCr, in bands on
+// several threads when the card's restart markers allow it (JpegStripDecoder).
 // Color conversion is left to the GPU.
 class MjpegDecoder {
 public:
@@ -32,7 +34,7 @@ public:
 
 private:
     void Run();
-    bool Decode(void* tj, const RawFrame& in, YuvFrame& out);
+    bool Decode(void* tj, JpegStripDecoder& bands, const RawFrame& in, YuvFrame& out);
 
     std::thread thread_;
     HANDLE wake_ = nullptr;
@@ -43,6 +45,7 @@ private:
     std::atomic<uint64_t> dropped_{0};
     std::atomic<uint64_t> corrupt_{0};
     std::atomic<double> lastDecodeMs_{0.0};
+    int bandsLogged_ = -1; // bands of the last decode, logged when it changes
 };
 
 } // namespace pv

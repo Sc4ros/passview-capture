@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "CSDeblock.h"
 #include "PSBlit.h"
 #include "PSBlitSharp.h"
 #include "Sharpen.h"
@@ -31,6 +32,18 @@ struct ColorParams {
     float size[4];
 };
 static_assert(sizeof(ColorParams) % 16 == 0);
+
+// cbuffer DeblockParams of Deblock.hlsl.
+struct DeblockParams {
+    float quant[64];
+    uint32_t size[2];
+    float threshold;
+    float unused;
+};
+static_assert(sizeof(DeblockParams) % 16 == 0);
+
+// Shifted-grid coefficients below this fraction of the card's step are dropped (measured best: 0.3 to 0.5).
+constexpr float kDeblockThreshold = 0.4f;
 
 constexpr float kBackgroundIdle[4] = {15 / 255.f, 17 / 255.f, 23 / 255.f, 1.f}; // #0F1117
 constexpr float kBackgroundVideo[4] = {0.f, 0.f, 0.f, 1.f};
@@ -60,6 +73,10 @@ void Renderer::Shutdown()
     frameW_ = frameH_ = 0;
     hasFrame_ = false;
     neutralChroma_.Reset();
+    for (CleanPlane& c : clean_) c = CleanPlane{};
+    csDeblock_.Reset();
+    deblockCb_.Reset();
+    jpegCleanupUsed_ = false;
     colorCb_.Reset();
     sharpenCb_.Reset();
     for (float& v : sharpenParams_) v = 0.0f;
@@ -191,6 +208,8 @@ HRESULT Renderer::CreatePipelineObjects()
     PV_CHECK(device_->CreatePixelShader(g_PSPlanar, sizeof(g_PSPlanar), nullptr, &psPlanar_));
     PV_CHECK(device_->CreatePixelShader(g_PSBlit, sizeof(g_PSBlit), nullptr, &psBlit_));
     PV_CHECK(device_->CreatePixelShader(g_PSBlitSharp, sizeof(g_PSBlitSharp), nullptr, &psBlitSharp_));
+    // Optional ("Nettoyer la compression"): without it, MJPEG is shown as decoded.
+    if (FAILED(device_->CreateComputeShader(g_CSDeblock, sizeof(g_CSDeblock), nullptr, &csDeblock_))) csDeblock_.Reset();
 
     D3D11_SAMPLER_DESC samp{};
     samp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -212,6 +231,8 @@ HRESULT Renderer::CreatePipelineObjects()
     PV_CHECK(device_->CreateBuffer(&cb, nullptr, &colorCb_));
     cb.ByteWidth = sizeof(sharpenParams_);
     PV_CHECK(device_->CreateBuffer(&cb, nullptr, &sharpenCb_));
+    cb.ByteWidth = sizeof(DeblockParams);
+    if (FAILED(device_->CreateBuffer(&cb, nullptr, &deblockCb_))) deblockCb_.Reset();
 
     const uint8_t mid = 128;
     D3D11_TEXTURE2D_DESC td{};
@@ -356,6 +377,7 @@ void Renderer::Convert(ID3D11PixelShader* ps, ID3D11ShaderResourceView* const* s
 
 bool Renderer::SubmitRaw(const RawFrame& f)
 {
+    jpegCleanupUsed_ = false; // NV12 / YUY2: nothing to clean
     if (!f.sample || f.width < 2 || f.height < 2) return false;
     ComPtr<IMFMediaBuffer> buffer;
     if (FAILED(f.sample->GetBufferByIndex(0, &buffer))) return false;
@@ -440,9 +462,66 @@ bool Renderer::SubmitYuv(const YuvFrame& f)
             srvs[p] = planes[p - 1]->srv.Get();
         }
     }
+    // "Nettoyer la compression": each plane cleaned with its own steps (no GPU objects: shown as decoded).
+    jpegCleanupUsed_ = false;
+    if (jpegCleanup_ && f.hasQuant && csDeblock_ && deblockCb_) {
+        bool ok = true;
+        for (int p = 0; p < f.planeCount && ok; ++p) {
+            ok = CleanPlaneJpeg(srvs[p], static_cast<uint32_t>(f.planeWidth[p]), static_cast<uint32_t>(f.planeHeight[p]),
+                f.quant[p], clean_[p]);
+        }
+        if (ok) {
+            for (int p = 0; p < f.planeCount; ++p) srvs[p] = clean_[p].srv.Get();
+            jpegCleanupUsed_ = true;
+        }
+    }
     // JPEG (JFIF) is always BT.601, full range.
     SetColorParams(false, FullRange(true), f.width, f.height);
     Convert(psPlanar_.Get(), srvs, 3);
+    return true;
+}
+
+bool Renderer::CleanPlaneJpeg(ID3D11ShaderResourceView* in, uint32_t w, uint32_t h, const float steps[64], CleanPlane& out)
+{
+    if (out.w != w || out.h != h || !out.tex) {
+        out = CleanPlane{};
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = w;
+        td.Height = h;
+        td.MipLevels = td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R16_FLOAT; // keeps the in-between levels: smooth gradients stay smooth
+        td.SampleDesc.Count = 1;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        if (FAILED(device_->CreateTexture2D(&td, nullptr, &out.tex)) ||
+            FAILED(device_->CreateShaderResourceView(out.tex.Get(), nullptr, &out.srv)) ||
+            FAILED(device_->CreateUnorderedAccessView(out.tex.Get(), nullptr, &out.uav))) {
+            out = CleanPlane{};
+            return false;
+        }
+        out.w = w;
+        out.h = h;
+    }
+    DeblockParams p{};
+    std::memcpy(p.quant, steps, sizeof p.quant);
+    p.size[0] = w;
+    p.size[1] = h;
+    p.threshold = kDeblockThreshold;
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (FAILED(context_->Map(deblockCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
+    std::memcpy(m.pData, &p, sizeof p);
+    context_->Unmap(deblockCb_.Get(), 0);
+
+    context_->CSSetShader(csDeblock_.Get(), nullptr, 0);
+    ID3D11Buffer* cb = deblockCb_.Get();
+    context_->CSSetConstantBuffers(0, 1, &cb);
+    context_->CSSetShaderResources(0, 1, &in);
+    ID3D11UnorderedAccessView* uav = out.uav.Get();
+    context_->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+    context_->Dispatch((w + 31) / 32, (h + 31) / 32, 1); // one group per 32x32 tile
+    ID3D11UnorderedAccessView* nullUav = nullptr;
+    ID3D11ShaderResourceView* nullSrv = nullptr;
+    context_->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
+    context_->CSSetShaderResources(0, 1, &nullSrv);
     return true;
 }
 

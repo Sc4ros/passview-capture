@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "capture/UsbLink.h"
 #include "util/HResult.h"
 #include "util/Strings.h"
 
@@ -101,15 +102,25 @@ HRESULT EnumerateModes(const std::wstring& symbolicLink, std::vector<VideoMode>&
     return hr;
 }
 
-std::optional<size_t> PickBestMode(const std::vector<VideoMode>& modes)
+std::optional<size_t> PickBestMode(const std::vector<VideoMode>& modes, bool cardJpegFirst)
 {
+    auto decodedByWindows = [&](const VideoMode& m) {
+        if (!cardJpegFirst || (m.format != PixelFormat::NV12 && m.format != PixelFormat::YUY2)) return false;
+        const double bytes = double(m.width) * m.height * (m.format == PixelFormat::YUY2 ? 2.0 : 1.5) * m.Fps();
+        if (bytes <= kUsb2BytesPerSecond) return false;
+        return std::any_of(modes.begin(), modes.end(), [&](const VideoMode& o) {
+            return o.format == PixelFormat::MJPEG && o.width == m.width && o.height == m.height &&
+                   std::abs(o.Fps() - m.Fps()) < 0.5;
+        });
+    };
     std::optional<size_t> best;
-    auto key = [](const VideoMode& m) {
+    auto key = [&](const VideoMode& m) {
         const bool is1080p60 = m.width == 1920 && m.height == 1080 && m.Fps() >= 59.0;
         const bool fluid = m.Fps() >= 49.0;
         const uint64_t pixels = std::min<uint64_t>(uint64_t{m.width} * m.height, 1920ull * 1080ull);
         // Higher tuple wins.
-        return std::make_tuple(is1080p60, fluid, pixels, std::lround(m.Fps()), -FormatPreference(m.format));
+        const int preference = decodedByWindows(m) ? 3 : FormatPreference(m.format); // 3: after MJPEG (2)
+        return std::make_tuple(is1080p60, fluid, pixels, std::lround(m.Fps()), -preference);
     };
     for (size_t i = 0; i < modes.size(); ++i) {
         if (!modes[i].Supported() || modes[i].width % 2 != 0) continue;

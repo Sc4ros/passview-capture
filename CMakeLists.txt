@@ -41,6 +41,11 @@ passview_compile_shaders(
     ENTRIES  VSFullscreen:vs_5_0 PSYuy2:ps_5_0 PSNv12:ps_5_0 PSPlanar:ps_5_0 PSBlit:ps_5_0 PSBlitSharp:ps_5_0
     OUT_HEADERS PASSVIEW_SHADER_HEADERS)
 passview_compile_shaders(
+    SOURCE   "${CMAKE_CURRENT_SOURCE_DIR}/src/render/Deblock.hlsl"
+    OUTPUT_DIR "${PASSVIEW_SHADER_DIR}"
+    ENTRIES  CSDeblock:cs_5_0
+    OUT_HEADERS PASSVIEW_DEBLOCK_SHADER_HEADERS)
+passview_compile_shaders(
     SOURCE   "${CMAKE_CURRENT_SOURCE_DIR}/src/render/Rife.hlsl"
     OUTPUT_DIR "${PASSVIEW_SHADER_DIR}"
     ENTRIES  CSRifeDown:cs_5_0 CSRifeOverlay:cs_5_0 CSRifeWarp:cs_5_0
@@ -105,11 +110,15 @@ add_executable(PassView WIN32
     src/capture/MfCapture.cpp
     src/capture/MfCapture.h
     src/capture/TestSource.cpp
+    src/capture/UsbLink.cpp
+    src/capture/UsbLink.h
     src/capture/TestSource.h
     src/pipeline/Frames.h
     src/pipeline/LatencyStats.cpp
     src/pipeline/DisplayTracker.cpp
     src/pipeline/LatencyStats.h
+    src/pipeline/JpegStrips.cpp
+    src/pipeline/JpegStrips.h
     src/pipeline/MjpegDecoder.cpp
     src/pipeline/MjpegDecoder.h
     src/pipeline/VideoPipeline.cpp
@@ -117,6 +126,7 @@ add_executable(PassView WIN32
     src/render/FrameGen.cpp
     src/render/Cadence.cpp
     src/render/Cadence.h
+    src/render/Deblock.hlsl
     src/render/FrameGen.h
     src/render/FrameSignature.cpp
     src/render/FrameSignature.h
@@ -156,9 +166,10 @@ add_executable(PassView WIN32
     src/app/PassView.manifest
     ${PASSVIEW_SHADER_HEADERS}
     ${PASSVIEW_RIFE_SHADER_HEADERS}
-    ${PASSVIEW_CAMERA_SHADER_HEADERS})
+    ${PASSVIEW_CAMERA_SHADER_HEADERS}
+    ${PASSVIEW_DEBLOCK_SHADER_HEADERS})
 
-set_source_files_properties(src/render/Shaders.hlsl src/render/Rife.hlsl src/vcam/CameraPack.hlsl
+set_source_files_properties(src/render/Shaders.hlsl src/render/Rife.hlsl src/render/Deblock.hlsl src/vcam/CameraPack.hlsl
     PROPERTIES HEADER_FILE_ONLY TRUE)
 
 target_include_directories(PassView PRIVATE src "${PASSVIEW_SHADER_DIR}")
@@ -211,10 +222,11 @@ if(PASSVIEW_BUILD_TOOLS)
 
     # Offline check of frame generation (synthetic 30 fps game, PSNR against the true picture).
     add_executable(fgtest tools/fgtest/fgtest.cpp src/render/Cadence.cpp src/render/FrameGen.cpp src/render/FrameSignature.cpp src/pipeline/DisplayTracker.cpp
-        src/render/RifeModel.rc src/util/HResult.cpp src/util/Log.cpp src/util/Threading.cpp
-        ${PASSVIEW_RIFE_SHADER_HEADERS} ${PASSVIEW_SHADER_HEADERS})
+        src/render/RifeModel.rc src/util/HResult.cpp src/util/Log.cpp src/util/Threading.cpp src/pipeline/JpegStrips.cpp
+        ${PASSVIEW_RIFE_SHADER_HEADERS} ${PASSVIEW_SHADER_HEADERS} ${PASSVIEW_DEBLOCK_SHADER_HEADERS})
     target_include_directories(fgtest PRIVATE src "${PASSVIEW_SHADER_DIR}")
     target_compile_definitions(fgtest PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
     target_compile_options(fgtest PRIVATE /W4 /permissive- /utf-8 /MP)
-    target_link_libraries(fgtest PRIVATE passview_rife d3d11 dxgi windowscodecs ole32 shell32 avrt winmm)
+    target_link_libraries(fgtest PRIVATE passview_rife d3d11 dxgi windowscodecs ole32 shell32 avrt winmm
+        $<IF:$<TARGET_EXISTS:libjpeg-turbo::turbojpeg-static>,libjpeg-turbo::turbojpeg-static,libjpeg-turbo::turbojpeg>)
 endif()

@@ -4,6 +4,8 @@
 #include <mfobjects.h>
 #include <turbojpeg.h>
 
+#include <algorithm>
+
 #include "util/Log.h"
 #include "util/Threading.h"
 #include "util/Time.h"
@@ -52,6 +54,9 @@ void MjpegDecoder::Run()
         log::Error("libjpeg-turbo: tj3Init a échoué");
         return;
     }
+    // One band per fast core, up to 6: 1080p comes in 1 to 2 ms instead of 3 to 5 (i5-14400F).
+    const unsigned cores = std::max(2u, std::thread::hardware_concurrency()) / 2;
+    JpegStripDecoder bands(static_cast<int>(std::min(6u, cores)));
 
     while (!stop_) {
         WaitForSingleObject(wake_, INFINITE);
@@ -60,7 +65,7 @@ void MjpegDecoder::Run()
         if (!in) continue;
 
         YuvFrame& out = output_.BeginWrite();
-        if (!Decode(tj, *in, out)) {
+        if (!Decode(tj, bands, *in, out)) {
             ++corrupt_;
             continue; // the buffer stays unpublished, nothing is shown for a corrupt frame
         }
@@ -71,7 +76,7 @@ void MjpegDecoder::Run()
     tj3Destroy(tj);
 }
 
-bool MjpegDecoder::Decode(void* tjv, const RawFrame& in, YuvFrame& out)
+bool MjpegDecoder::Decode(void* tjv, JpegStripDecoder& bands, const RawFrame& in, YuvFrame& out)
 {
     tjhandle tj = static_cast<tjhandle>(tjv);
     Microsoft::WRL::ComPtr<IMFMediaBuffer> buffer;
@@ -100,14 +105,22 @@ bool MjpegDecoder::Decode(void* tjv, const RawFrame& in, YuvFrame& out)
                 planes[p] = out.plane[p].data();
                 strides[p] = out.planeWidth[p];
             }
-            const int rc = tj3DecompressToYUVPlanes8(tj, data, length, planes, strides);
+            JpegInfo info;
+            const bool parsed = ParseJpegInfo(data, length, info);
             // A warning (e.g. truncated data while the signal changes) still yields a usable image.
-            ok = rc == 0 || tj3GetErrorCode(tj) == TJERR_WARNING;
+            ok = bands.Decode(data, length, info, subsamp, planes, strides) >= 0;
+            out.hasQuant = parsed && out.planeCount == info.components;
+            for (int p = 0; p < out.planeCount && out.hasQuant; ++p) out.hasQuant = info.QuantOf(p, out.quant[p]);
+            if (ok && bands.LastStrips() != bandsLogged_) {
+                bandsLogged_ = bands.LastStrips();
+                log::Info("MJPEG {}x{}: décodé en {} bande(s){}", w, h, bandsLogged_,
+                    bandsLogged_ > 1 ? " en parallèle" : (info.restartInterval ? "" : " (pas de marqueurs de reprise)"));
+            }
         }
     }
     if (!ok) {
         const uint64_t n = corrupt_.load();
-        if (n < 5 || n % 600 == 0) log::Warn("MJPEG illisible (#{}): {}", n + 1, tj3GetErrorStr(tj));
+        if (n < 5 || n % 600 == 0) log::Warn("MJPEG illisible (#{}): {}", n + 1, *bands.LastError() ? bands.LastError() : tj3GetErrorStr(tj));
     }
     buffer->Unlock();
 

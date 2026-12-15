@@ -36,6 +36,9 @@ struct YuvFrame {
     std::vector<uint8_t> plane[3];
     int planeWidth[3]{};
     int planeHeight[3]{};
+    // The JPEG's quantization steps of each plane, natural order ("Nettoyer la compression").
+    float quant[3][64]{};
+    bool hasQuant = false;
     uint64_t seq = 0;
     int64_t tArrival = 0;
     int64_t tDevice = 0;

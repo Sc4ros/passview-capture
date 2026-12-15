@@ -15,6 +15,10 @@
 //   fgtest cadence <file>   (replays a game's pace rebuilt from a log: one char per captured frame, N or c)
 //   fgtest sharpen <in.ppm> <out.ppm> <0..1> [outW outH]   (PassView's "Netteté" draw, GPU time)
 //   fgtest nv12 <in.yuv> <w> <h> <out.ppm>   (PassView's NV12 conversion of a raw yuv420p picture, GPU time)
+//   fgtest deblock <in.raw> <w> <h> <quant.txt> <out.f32> [threshold=0.4]
+//   fgtest jpeg <in.jpg> <out-prefix> [bands=6]  (PassView's JPEG path: decoding in bands vs in one go, byte for
+//                                            byte and timed; planes + steps dumped; plain and cleaned RGB)
+//                                            ("Nettoyer la compression" on one 8-bit plane, float output, GPU time)
 
 #include <windows.h>
 #include <timeapi.h>
@@ -31,13 +35,19 @@
 #include <vector>
 
 #include "PSBlitSharp.h"
+#include "CSDeblock.h"
 #include "PSNv12.h"
+#include "PSPlanar.h"
 #include "VSFullscreen.h"
 #include "render/Cadence.h"
 #include "render/FrameGen.h"
 #include "render/Sharpen.h"
 #include "render/RifeEngine.h"
 #include "render/FrameSignature.h"
+#include "pipeline/JpegStrips.h"
+
+#include <turbojpeg.h>
+#include <chrono>
 
 using Microsoft::WRL::ComPtr;
 
@@ -777,6 +787,366 @@ int Nv12Main(wchar_t** argv)
     return 0;
 }
 
+// "Nettoyer la compression" (CSDeblock) on one 8-bit plane: writes the result as float32 (0..255) and the GPU time.
+int DeblockMain(int argc, wchar_t** argv)
+{
+    auto utf8 = [](const wchar_t* w) {
+        char v[MAX_PATH]{};
+        WideCharToMultiByte(CP_UTF8, 0, w, -1, v, MAX_PATH, nullptr, nullptr);
+        return std::string(v);
+    };
+    const int w = _wtoi(argv[3]), h = _wtoi(argv[4]);
+    const float threshold = argc >= 8 ? static_cast<float>(_wtof(argv[7])) : 0.4f;
+    std::vector<uint8_t> plane(size_t(w) * h);
+    FILE* in = nullptr;
+    if (fopen_s(&in, utf8(argv[2]).c_str(), "rb") || !in || std::fread(plane.data(), 1, plane.size(), in) != plane.size()) {
+        std::printf("Lecture impossible : %s\n", utf8(argv[2]).c_str());
+        return 1;
+    }
+    std::fclose(in);
+    struct Params {
+        float quant[64];
+        uint32_t size[2];
+        float threshold;
+        float unused;
+    } params{};
+    FILE* qf = nullptr;
+    if (fopen_s(&qf, utf8(argv[5]).c_str(), "r") || !qf) return 1;
+    for (float& q : params.quant)
+        if (std::fscanf(qf, "%f", &q) != 1) return 1;
+    std::fclose(qf);
+    params.size[0] = uint32_t(w);
+    params.size[1] = uint32_t(h);
+    params.threshold = threshold;
+
+    ComPtr<ID3D11Device> dev;
+    ComPtr<ID3D11DeviceContext> ctx;
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &ctx)))
+        return 1;
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = w;
+    td.Height = h;
+    td.MipLevels = td.ArraySize = 1;
+    td.SampleDesc.Count = 1;
+    td.Format = DXGI_FORMAT_R8_UNORM;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA init{plane.data(), UINT(w), 0};
+    ComPtr<ID3D11Texture2D> inTex, outTex, staging;
+    if (FAILED(dev->CreateTexture2D(&td, &init, &inTex))) return 1;
+    td.Format = DXGI_FORMAT_R16_FLOAT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    if (FAILED(dev->CreateTexture2D(&td, nullptr, &outTex))) return 1;
+    td.BindFlags = 0;
+    td.Usage = D3D11_USAGE_STAGING;
+    td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(dev->CreateTexture2D(&td, nullptr, &staging))) return 1;
+    ComPtr<ID3D11ShaderResourceView> srv;
+    ComPtr<ID3D11UnorderedAccessView> uav;
+    dev->CreateShaderResourceView(inTex.Get(), nullptr, &srv);
+    dev->CreateUnorderedAccessView(outTex.Get(), nullptr, &uav);
+    ComPtr<ID3D11ComputeShader> cs;
+    if (FAILED(dev->CreateComputeShader(g_CSDeblock, sizeof(g_CSDeblock), nullptr, &cs))) return 1;
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = sizeof params;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    D3D11_SUBRESOURCE_DATA cbData{&params, 0, 0};
+    ComPtr<ID3D11Buffer> cb;
+    if (FAILED(dev->CreateBuffer(&bd, &cbData, &cb))) return 1;
+    ctx->CSSetShader(cs.Get(), nullptr, 0);
+    ID3D11Buffer* cbs = cb.Get();
+    ctx->CSSetConstantBuffers(0, 1, &cbs);
+    ID3D11ShaderResourceView* srvs = srv.Get();
+    ctx->CSSetShaderResources(0, 1, &srvs);
+    ID3D11UnorderedAccessView* uavs = uav.Get();
+    ctx->CSSetUnorderedAccessViews(0, 1, &uavs, nullptr);
+    const UINT gx = UINT((w + 31) / 32), gy = UINT((h + 31) / 32);
+    D3D11_QUERY_DESC qd{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+    ComPtr<ID3D11Query> disjoint, t0, t1;
+    dev->CreateQuery(&qd, &disjoint);
+    qd.Query = D3D11_QUERY_TIMESTAMP;
+    dev->CreateQuery(&qd, &t0);
+    dev->CreateQuery(&qd, &t1);
+    for (int i = 0; i < 20; ++i) ctx->Dispatch(gx, gy, 1); // warm-up (clocks up)
+    ctx->Begin(disjoint.Get());
+    ctx->End(t0.Get());
+    for (int i = 0; i < 200; ++i) ctx->Dispatch(gx, gy, 1);
+    ctx->End(t1.Get());
+    ctx->End(disjoint.Get());
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
+    while (ctx->GetData(disjoint.Get(), &dj, sizeof dj, 0) != S_OK) Sleep(1);
+    UINT64 a = 0, b = 0;
+    while (ctx->GetData(t0.Get(), &a, sizeof a, 0) != S_OK) Sleep(1);
+    while (ctx->GetData(t1.Get(), &b, sizeof b, 0) != S_OK) Sleep(1);
+    ctx->CopyResource(staging.Get(), outTex.Get());
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (FAILED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m))) return 1;
+    std::vector<float> out(size_t(w) * h);
+    for (int y = 0; y < h; ++y) {
+        const auto* row = reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(m.pData) + size_t(m.RowPitch) * y);
+        for (int x = 0; x < w; ++x) {
+            // IEEE half → float (finite values only: the shader writes 0..1)
+            const uint32_t hbits = row[x], e = (hbits >> 10) & 31, f = hbits & 1023;
+            const float v = e == 0 ? std::ldexp(float(f), -24) : std::ldexp(float(f | 1024), int(e) - 25);
+            out[size_t(y) * w + x] = v * 255.0f;
+        }
+    }
+    ctx->Unmap(staging.Get(), 0);
+    FILE* f = nullptr;
+    if (fopen_s(&f, utf8(argv[6]).c_str(), "wb") || !f) return 1;
+    std::fwrite(out.data(), sizeof(float), out.size(), f);
+    std::fclose(f);
+    std::printf("Nettoyage %dx%d : %.4f ms GPU par plan\n", w, h, double(b - a) / double(dj.Frequency) * 1000.0 / 200.0);
+    return 0;
+}
+
+// One JPEG through PassView's MJPEG path: decoding in bands (JpegStripDecoder, 6 threads) against the
+// one-thread decode, byte for byte and timed; then CSDeblock on each plane and PSPlanar, without and with
+// the cleanup. Writes <prefix>_y.raw, _cb.raw, _cr.raw (decoded planes), _q.txt (each plane's steps, one
+// line per plane), _plain.ppm and _clean.ppm.
+int JpegMain(int argc, wchar_t** argv)
+{
+    const int bands = argc >= 5 ? _wtoi(argv[4]) : 6;
+    auto utf8 = [](const wchar_t* w) {
+        char v[MAX_PATH]{};
+        WideCharToMultiByte(CP_UTF8, 0, w, -1, v, MAX_PATH, nullptr, nullptr);
+        return std::string(v);
+    };
+    const std::string prefix = utf8(argv[3]);
+    std::vector<uint8_t> jpg;
+    {
+        FILE* f = nullptr;
+        if (fopen_s(&f, utf8(argv[2]).c_str(), "rb") || !f) {
+            std::printf("Lecture impossible : %s\n", utf8(argv[2]).c_str());
+            return 1;
+        }
+        std::fseek(f, 0, SEEK_END);
+        jpg.resize(size_t(std::ftell(f)));
+        std::fseek(f, 0, SEEK_SET);
+        if (std::fread(jpg.data(), 1, jpg.size(), f) != jpg.size()) return 1;
+        std::fclose(f);
+    }
+    pv::JpegInfo info;
+    if (!pv::ParseJpegInfo(jpg.data(), jpg.size(), info)) {
+        std::printf("JPEG non reconnu\n");
+        return 1;
+    }
+    tjhandle tj = tj3Init(TJINIT_DECOMPRESS);
+    if (!tj || tj3DecompressHeader(tj, jpg.data(), jpg.size()) != 0) return 1;
+    const int w = tj3Get(tj, TJPARAM_JPEGWIDTH), h = tj3Get(tj, TJPARAM_JPEGHEIGHT), subsamp = tj3Get(tj, TJPARAM_SUBSAMP);
+    tj3Destroy(tj);
+    const int planeCount = subsamp == TJSAMP_GRAY ? 1 : 3;
+    int pw[3]{1, 1, 1}, ph[3]{1, 1, 1};
+    std::vector<uint8_t> one[3], four[3];
+    uint8_t* pOne[3]{};
+    uint8_t* pFour[3]{};
+    for (int p = 0; p < planeCount; ++p) {
+        pw[p] = tj3YUVPlaneWidth(p, w, subsamp);
+        ph[p] = tj3YUVPlaneHeight(p, h, subsamp);
+        one[p].assign(size_t(pw[p]) * ph[p], 0);
+        four[p].assign(size_t(pw[p]) * ph[p], 1);
+        pOne[p] = one[p].data();
+        pFour[p] = four[p].data();
+    }
+    std::printf("%dx%d, %d plan(s), sous-échantillonnage %d, intervalle de reprise %d, échantillonnage Y %dx%d\n", w, h,
+        planeCount, subsamp, info.restartInterval, info.hSamp[0], info.vSamp[0]);
+    pv::JpegStripDecoder dec1(1), dec4(bands);
+    auto timed = [&](pv::JpegStripDecoder& d, uint8_t* const* planes, int& rc) {
+        rc = d.Decode(jpg.data(), jpg.size(), info, subsamp, planes, pw);
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < 30; ++i) rc = d.Decode(jpg.data(), jpg.size(), info, subsamp, planes, pw);
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 30.0;
+    };
+    int rc1 = 0, rc4 = 0;
+    const double ms1 = timed(dec1, pOne, rc1), ms4 = timed(dec4, pFour, rc4);
+    bool same = true;
+    for (int p = 0; p < planeCount; ++p) same &= one[p] == four[p];
+    std::printf("Décodage : %.3f ms en une fois (code %d), %.3f ms en %d bandes (code %d) : %s\n", ms1, rc1, ms4,
+        dec4.LastStrips(), rc4, same ? "identique à l'octet près" : "DIFFÉRENT");
+
+    static const char* names[3] = {"_y.raw", "_cb.raw", "_cr.raw"};
+    float steps[3][64]{};
+    FILE* qf = nullptr;
+    if (fopen_s(&qf, (prefix + "_q.txt").c_str(), "w") || !qf) return 1;
+    for (int p = 0; p < planeCount; ++p) {
+        FILE* f = nullptr;
+        if (fopen_s(&f, (prefix + names[p]).c_str(), "wb") || !f) return 1;
+        std::fwrite(one[p].data(), 1, one[p].size(), f);
+        std::fclose(f);
+        if (!info.QuantOf(p, steps[p])) std::printf("pas de table pour le plan %d\n", p);
+        for (float q : steps[p]) std::fprintf(qf, "%g ", q);
+        std::fprintf(qf, "\n");
+    }
+    std::fclose(qf);
+    std::printf("plans : %dx%d, %dx%d, %dx%d\n", pw[0], ph[0], pw[1], ph[1], pw[2], ph[2]);
+
+    ComPtr<ID3D11Device> dev;
+    ComPtr<ID3D11DeviceContext> ctx;
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &ctx)))
+        return 1;
+    ComPtr<ID3D11Texture2D> inTex[3], outTex[3];
+    ComPtr<ID3D11ShaderResourceView> inSrv[3], outSrv[3];
+    ComPtr<ID3D11UnorderedAccessView> outUav[3];
+    for (int p = 0; p < planeCount; ++p) {
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = UINT(pw[p]);
+        td.Height = UINT(ph[p]);
+        td.MipLevels = td.ArraySize = 1;
+        td.SampleDesc.Count = 1;
+        td.Format = DXGI_FORMAT_R8_UNORM;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA init{one[p].data(), UINT(pw[p]), 0};
+        if (FAILED(dev->CreateTexture2D(&td, &init, &inTex[p]))) return 1;
+        dev->CreateShaderResourceView(inTex[p].Get(), nullptr, &inSrv[p]);
+        td.Format = DXGI_FORMAT_R16_FLOAT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        if (FAILED(dev->CreateTexture2D(&td, nullptr, &outTex[p]))) return 1;
+        dev->CreateShaderResourceView(outTex[p].Get(), nullptr, &outSrv[p]);
+        dev->CreateUnorderedAccessView(outTex[p].Get(), nullptr, &outUav[p]);
+    }
+    struct DeblockParams {
+        float quant[64];
+        uint32_t size[2];
+        float threshold;
+        float unused;
+    };
+    ComPtr<ID3D11Buffer> dcb[3];
+    for (int p = 0; p < planeCount; ++p) {
+        DeblockParams dp{};
+        std::memcpy(dp.quant, steps[p], sizeof dp.quant);
+        dp.size[0] = UINT(pw[p]);
+        dp.size[1] = UINT(ph[p]);
+        dp.threshold = 0.4f;
+        D3D11_BUFFER_DESC bd{};
+        bd.ByteWidth = sizeof dp;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        D3D11_SUBRESOURCE_DATA cbData{&dp, 0, 0};
+        if (FAILED(dev->CreateBuffer(&bd, &cbData, &dcb[p]))) return 1;
+    }
+    ComPtr<ID3D11ComputeShader> cs;
+    if (FAILED(dev->CreateComputeShader(g_CSDeblock, sizeof(g_CSDeblock), nullptr, &cs))) return 1;
+    auto deblockAll = [&] {
+        ctx->CSSetShader(cs.Get(), nullptr, 0);
+        for (int p = 0; p < planeCount; ++p) {
+            ID3D11Buffer* b = dcb[p].Get();
+            ctx->CSSetConstantBuffers(0, 1, &b);
+            ID3D11ShaderResourceView* sv = inSrv[p].Get();
+            ctx->CSSetShaderResources(0, 1, &sv);
+            ID3D11UnorderedAccessView* uv = outUav[p].Get();
+            ctx->CSSetUnorderedAccessViews(0, 1, &uv, nullptr);
+            ctx->Dispatch(UINT((pw[p] + 31) / 32), UINT((ph[p] + 31) / 32), 1);
+        }
+        ID3D11UnorderedAccessView* nullUav = nullptr;
+        ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
+        ID3D11ShaderResourceView* nullSrv = nullptr;
+        ctx->CSSetShaderResources(0, 1, &nullSrv);
+    };
+
+    // PSPlanar into an RGBA target, BT.601 full range as Renderer::SubmitYuv sets it.
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = UINT(w);
+    td.Height = UINT(h);
+    td.MipLevels = td.ArraySize = 1;
+    td.SampleDesc.Count = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> rgbTex, staging;
+    ComPtr<ID3D11RenderTargetView> rtv;
+    if (FAILED(dev->CreateTexture2D(&td, nullptr, &rgbTex))) return 1;
+    dev->CreateRenderTargetView(rgbTex.Get(), nullptr, &rtv);
+    td.BindFlags = 0;
+    td.Usage = D3D11_USAGE_STAGING;
+    td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    dev->CreateTexture2D(&td, nullptr, &staging);
+    const float cp[20] = {1.f, 0.f, 1.402f, 0.f, 1.f, -0.344136f, -0.714136f, 0.f, 1.f, 1.772f, 0.f, 0.f,
+        0.f, 1.f, 128.f / 255.f, 1.f, float(w), float(h), float(w / 2), 0.f};
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = sizeof cp;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    D3D11_SUBRESOURCE_DATA cbData{cp, 0, 0};
+    ComPtr<ID3D11Buffer> ccb;
+    dev->CreateBuffer(&bd, &cbData, &ccb);
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11PixelShader> ps;
+    dev->CreateVertexShader(g_VSFullscreen, sizeof(g_VSFullscreen), nullptr, &vs);
+    dev->CreatePixelShader(g_PSPlanar, sizeof(g_PSPlanar), nullptr, &ps);
+    // 1x1 neutral colour, as the renderer gives a grayscale JPEG
+    const uint8_t neutral = 128;
+    D3D11_TEXTURE2D_DESC nd{};
+    nd.Width = nd.Height = nd.MipLevels = nd.ArraySize = 1;
+    nd.SampleDesc.Count = 1;
+    nd.Format = DXGI_FORMAT_R8_UNORM;
+    nd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA ninit{&neutral, 1, 0};
+    ComPtr<ID3D11Texture2D> ntex;
+    ComPtr<ID3D11ShaderResourceView> nsrv;
+    dev->CreateTexture2D(&nd, &ninit, &ntex);
+    dev->CreateShaderResourceView(ntex.Get(), nullptr, &nsrv);
+    auto convert = [&](ComPtr<ID3D11ShaderResourceView>* planes) {
+        ID3D11RenderTargetView* rt = rtv.Get();
+        ctx->OMSetRenderTargets(1, &rt, nullptr);
+        D3D11_VIEWPORT vp{0, 0, float(w), float(h), 0, 1};
+        ctx->RSSetViewports(1, &vp);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(vs.Get(), nullptr, 0);
+        ctx->PSSetShader(ps.Get(), nullptr, 0);
+        ID3D11Buffer* b = ccb.Get();
+        ctx->PSSetConstantBuffers(0, 1, &b);
+        ID3D11ShaderResourceView* srvs[3] = {planes[0].Get(), planeCount == 3 ? planes[1].Get() : nsrv.Get(),
+            planeCount == 3 ? planes[2].Get() : nsrv.Get()};
+        ctx->PSSetShaderResources(0, 3, srvs);
+        ctx->Draw(3, 0);
+        ID3D11ShaderResourceView* nulls[3]{};
+        ctx->PSSetShaderResources(0, 3, nulls);
+    };
+    auto save = [&](const std::string& path) {
+        ctx->CopyResource(staging.Get(), rgbTex.Get());
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if (FAILED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m))) return false;
+        FILE* f = nullptr;
+        if (fopen_s(&f, path.c_str(), "wb") || !f) return false;
+        std::fprintf(f, "P6\n%d %d\n255\n", w, h);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) std::fwrite(static_cast<uint8_t*>(m.pData) + size_t(m.RowPitch) * y + x * 4, 1, 3, f);
+        std::fclose(f);
+        ctx->Unmap(staging.Get(), 0);
+        return true;
+    };
+    convert(inSrv);
+    if (!save(prefix + "_plain.ppm")) return 1;
+    deblockAll();
+    convert(outSrv);
+    if (!save(prefix + "_clean.ppm")) return 1;
+
+    D3D11_QUERY_DESC qd{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+    ComPtr<ID3D11Query> disjoint, t0, t1, t2;
+    dev->CreateQuery(&qd, &disjoint);
+    qd.Query = D3D11_QUERY_TIMESTAMP;
+    dev->CreateQuery(&qd, &t0);
+    dev->CreateQuery(&qd, &t1);
+    dev->CreateQuery(&qd, &t2);
+    for (int i = 0; i < 20; ++i) {
+        deblockAll();
+        convert(outSrv);
+    }
+    ctx->Begin(disjoint.Get());
+    ctx->End(t0.Get());
+    for (int i = 0; i < 100; ++i) deblockAll();
+    ctx->End(t1.Get());
+    for (int i = 0; i < 100; ++i) convert(outSrv);
+    ctx->End(t2.Get());
+    ctx->End(disjoint.Get());
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
+    while (ctx->GetData(disjoint.Get(), &dj, sizeof dj, 0) != S_OK) Sleep(1);
+    UINT64 a = 0, b = 0, c = 0;
+    while (ctx->GetData(t0.Get(), &a, sizeof a, 0) != S_OK) Sleep(1);
+    while (ctx->GetData(t1.Get(), &b, sizeof b, 0) != S_OK) Sleep(1);
+    while (ctx->GetData(t2.Get(), &c, sizeof c, 0) != S_OK) Sleep(1);
+    const double f = double(dj.Frequency) / 1000.0;
+    std::printf("GPU : nettoyage %.4f ms (%d plans), conversion %.4f ms par image\n", double(b - a) / f / 100.0, planeCount,
+        double(c - b) / f / 100.0);
+    return 0;
+}
+
 // The renderer's sharpened draw (VSFullscreen + PSBlitSharp) of a picture into a target of any size.
 int SharpenMain(int argc, wchar_t** argv)
 {
@@ -882,6 +1252,8 @@ int wmain(int argc, wchar_t** argv)
 {
     if (argc >= 5 && !wcscmp(argv[1], L"sharpen")) return SharpenMain(argc, argv);
     if (argc >= 6 && !wcscmp(argv[1], L"nv12")) return Nv12Main(argv);
+    if (argc >= 7 && !wcscmp(argv[1], L"deblock")) return DeblockMain(argc, argv);
+    if (argc >= 4 && !wcscmp(argv[1], L"jpeg")) return JpegMain(argc, argv);
     for (int i = 2; i < argc; ++i) { // network options, both modes
         char v[MAX_PATH];
         WideCharToMultiByte(CP_UTF8, 0, argv[i], -1, v, MAX_PATH, nullptr, nullptr);

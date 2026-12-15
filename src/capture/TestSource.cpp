@@ -3,10 +3,15 @@
 #include <mfapi.h>
 #include <turbojpeg.h>
 
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 
+#include "pipeline/JpegStrips.h"
 #include "util/Log.h"
 #include "util/Strings.h"
 #include "util/Threading.h"
@@ -233,7 +238,12 @@ void TestSource::Emit(const std::vector<uint8_t>& data, int quality, void* tjv, 
         bytes = jpeg;
         size = jpegSize;
     }
+    EmitBytes(bytes, size, tArrival, seq);
+    if (jpeg) tj3Free(jpeg);
+}
 
+void TestSource::EmitBytes(const uint8_t* bytes, size_t size, int64_t tArrival, uint64_t seq)
+{
     ComPtr<IMFMediaBuffer> buffer;
     ComPtr<IMFSample> sample;
     BYTE* dst = nullptr;
@@ -255,7 +265,34 @@ void TestSource::Emit(const std::vector<uint8_t>& data, int quality, void* tjv, 
             sink_->OnFrame(std::move(f));
         }
     }
-    if (jpeg) tj3Free(jpeg);
+}
+
+bool TestSource::LoadJpegs()
+{
+    jpegs_.clear();
+    std::vector<std::filesystem::path> files;
+    std::error_code ec;
+    for (const auto& e : std::filesystem::directory_iterator(opt_.jpegDir, ec)) {
+        std::wstring ext = e.path().extension().wstring();
+        for (auto& c : ext) c = static_cast<wchar_t>(towlower(c));
+        if (e.is_regular_file() && (ext == L".jpg" || ext == L".jpeg")) files.push_back(e.path());
+    }
+    std::sort(files.begin(), files.end());
+    for (const auto& f : files) {
+        std::ifstream in(f, std::ios::binary);
+        std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        JpegInfo info;
+        if (!ParseJpegInfo(bytes.data(), bytes.size(), info)) continue;
+        if (jpegs_.empty()) {
+            opt_.width = static_cast<uint32_t>(info.width);
+            opt_.height = static_cast<uint32_t>(info.height);
+        } else if (uint32_t(info.width) != opt_.width || uint32_t(info.height) != opt_.height) {
+            continue; // one size for the whole run
+        }
+        jpegs_.push_back(std::move(bytes));
+    }
+    log::Info("Source de test: {} JPEG chargés depuis {} ({}x{})", jpegs_.size(), Utf8(opt_.jpegDir), opt_.width, opt_.height);
+    return !jpegs_.empty();
 }
 
 bool TestSource::Start(const Options& options, ICaptureSink* sink)
@@ -267,6 +304,10 @@ bool TestSource::Start(const Options& options, ICaptureSink* sink)
         return false;
     }
     opt_ = options;
+    if (!opt_.jpegDir.empty() && !LoadJpegs()) {
+        log::Error("Source de test: aucun JPEG lisible dans {}", Utf8(opt_.jpegDir));
+        return false;
+    }
     opt_.width = std::max(64u, opt_.width & ~1u);
     opt_.height = std::max(64u, opt_.height & ~1u);
     sink_ = sink;
@@ -327,6 +368,11 @@ void TestSource::Run()
                 repeatsLeft = s.repeats[cadenceIndex++ % s.repeats.size()];
             }
             --repeatsLeft;
+        }
+        if (!jpegs_.empty()) { // the card's own JPEG, as it sent it
+            const std::vector<uint8_t>& j = jpegs_[g % jpegs_.size()];
+            EmitBytes(j.data(), j.size(), time::Now(), n + 1);
+            continue;
         }
         if (g != rendered) {
             RenderGameFrame(g, picture);

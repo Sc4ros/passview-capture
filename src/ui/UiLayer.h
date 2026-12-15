@@ -35,6 +35,7 @@ struct UiFrameInput {
     int rifeState = 0;           // RifeEngine::State: 0 off, 1 loading, 2 ready, 3 failed
     std::string rifeInfo;        // GPU name, or why RIFE is unavailable
     bool precisionFallback = false; // Précision Haute asked, Normale used (the GPU did not keep up)
+    bool jpegCleaned = false;       // "Nettoyer la compression" cleaned the last picture
     const AudioStatus* audio = nullptr;
     const std::vector<AudioDeviceInfo>* audioInputs = nullptr;  // only when NeedsDeviceList()
     const std::vector<AudioDeviceInfo>* audioOutputs = nullptr;

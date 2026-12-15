@@ -183,8 +183,9 @@ bool VideoPipeline::OpenTestSource()
         o.width = config_.mode->width;
         o.height = config_.mode->height;
     }
-    o.mjpeg = config_.testMjpeg || config_.testMjpegNoisy;
+    o.mjpeg = config_.testMjpeg || config_.testMjpegNoisy || !config_.testJpegDir.empty();
     o.mjpegNoisy = config_.testMjpegNoisy;
+    o.jpegDir = config_.testJpegDir;
     o.fps = config_.testFps;
     VideoMode mode;
     mode.width = o.width & ~1u;
@@ -200,6 +201,7 @@ bool VideoPipeline::OpenTestSource()
         status_.bestMode = mode;
         status_.deliveredFormat = mode.format;
         status_.decoder = o.mjpeg ? "libjpeg-turbo" : "aucun";
+        status_.usb = UsbSpeed::Unknown;
     }
     lastOpenQpc_ = time::Now();
     useDecoder_ = o.mjpeg;
@@ -270,7 +272,20 @@ bool VideoPipeline::TryOpen()
     const DeviceEntry& device = *chosen;
     const std::vector<VideoMode>& modes = device.modes;
 
-    const std::optional<size_t> best = PickBestMode(modes);
+    // A USB 2.0 card cannot send 1080p60 uncompressed: it sends JPEG, and the NV12 it seems to offer is
+    // Windows decoding that JPEG. With "Nettoyer la compression", PassView takes the JPEG itself.
+    const UsbSpeed usb = QueryUsbSpeed(device.info.symbolicLink);
+    const bool cardJpegFirst = config_.cardJpeg && CompressesOverUsb(usb);
+    const std::optional<size_t> best = PickBestMode(modes, cardJpegFirst);
+    if (usb != UsbSpeed::Unknown) {
+        const std::optional<size_t> plain = cardJpegFirst ? PickBestMode(modes) : best;
+        if (best && plain && !modes[*best].SameAs(modes[*plain]))
+            log::Info("Carte en {} : son {} vient du JPEG de la carte, décodé par Windows. PassView prend le JPEG "
+                      "lui-même ({}) pour en effacer les défauts.", ToString(usb), modes[*plain].Describe(),
+                modes[*best].Describe());
+        else
+            log::Info("Carte en {}", ToString(usb));
+    }
     std::optional<size_t> modeIndex = config_.mode ? PickRequestedMode(modes, *config_.mode) : best;
     if (!modeIndex) {
         if (config_.mode) log::Warn("Mode demandé introuvable, choix automatique");
@@ -290,6 +305,7 @@ bool VideoPipeline::TryOpen()
         status_.mode = mode;
         status_.bestMode = best ? std::optional<VideoMode>(modes[*best]) : std::nullopt;
         status_.decoder.clear();
+        status_.usb = usb;
     }
     if (!quietReopen_) SetState(PipelineState::Opening);
     lastOpenQpc_ = time::Now();

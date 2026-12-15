@@ -77,12 +77,13 @@ int App::Run(const AppOptions& options)
     settings_ = LoadSettings();
     // A benchmark run (--run-seconds) must not touch the user's settings.
     persistSettings_ = options.runSeconds <= 0 && options.pipeline.testPattern.empty() && options.frameGen == 0 &&
-                       options.precision == 0 && options.smooth == 0;
+                       options.precision == 0 && options.smooth == 0 && options.jpegCleanup == 0;
     if (options.vsync) settings_.vsync = true;
     if (options.showStats || options.runSeconds > 0) settings_.showStats = true;
     if (options.frameGen) settings_.frameGen = options.frameGen >= 2;
     if (options.precision) settings_.frameGenHighPrecision = options.precision >= 2;
     if (options.smooth) settings_.frameGenSmooth = options.smooth >= 2;
+    if (options.jpegCleanup) settings_.jpegCleanup = options.jpegCleanup >= 2;
     if (options.runSeconds > 0) settings_.firstRunDone = true;
     ui_.Init(&settings_);
 
@@ -198,6 +199,7 @@ PipelineConfig App::MakePipelineConfig() const
         c.mode = r;
     }
     c.decodeMjpegWithMediaFoundation = settings_.mjpegWithMediaFoundation;
+    c.cardJpeg = settings_.jpegCleanup;
     // Command-line options win over saved settings for this run.
     if (!options_.pipeline.deviceName.empty()) {
         c.deviceLink.clear();
@@ -208,6 +210,8 @@ PipelineConfig App::MakePipelineConfig() const
     c.testPattern = options_.pipeline.testPattern;
     c.testMjpeg = options_.pipeline.testMjpeg;
     c.testMjpegNoisy = options_.pipeline.testMjpegNoisy;
+    c.testJpegDir = options_.pipeline.testJpegDir;
+    c.testFps = options_.pipeline.testFps;
     return c;
 }
 
@@ -771,6 +775,7 @@ void App::Tick(bool force)
 
     // 3. Upload + YUV→RGB on the GPU.
     renderer_.SetColorRange(settings_.colorRange);
+    renderer_.SetJpegCleanup(settings_.jpegCleanup);
     renderer_.SetSignatureEnabled(settings_.frameGen || settings_.vsync); // copies are spotted for both
     FrameTiming ft;
     bool submitted = false;
@@ -936,6 +941,7 @@ void App::Tick(bool force)
     in.rifeState = in.overlay.rifeState;
     if (settings_.frameGen) in.rifeInfo = rife_.Description();
     in.precisionFallback = settings_.frameGenHighPrecision && precisionFallback_;
+    in.jpegCleaned = renderer_.JpegCleanupUsed();
     const CameraStatus camStatus = camera_.Status();
     const AudioStatus audioStatus = audio_.Status();
     in.camera = &camStatus;

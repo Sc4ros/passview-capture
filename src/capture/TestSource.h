@@ -33,6 +33,9 @@ public:
         bool mjpegNoisy = false; // re-encode every copy with a different quality (imperfect card encoder)
         double segmentSeconds = 6.0;
         double fps = 60.0; // frames per second actually sent (the mode still says 60)
+        // Not empty: sends these JPEG files (sorted by name, one per game picture, in a loop) instead of
+        // drawing pictures: a card's real MJPEG, restart markers and all. Width and height come from them.
+        std::wstring jpegDir;
     };
 
     // Returns false (and logs why) if the pattern cannot be parsed.
@@ -61,10 +64,13 @@ private:
     void BuildBackground(Plane& bg, uint32_t seed);
     void RenderGameFrame(uint64_t g, std::vector<uint8_t>& nv12);
     void Emit(const std::vector<uint8_t>& nv12, int quality, void* tj, int64_t tArrival, uint64_t seq);
+    void EmitBytes(const uint8_t* bytes, size_t size, int64_t tArrival, uint64_t seq);
+    bool LoadJpegs();
 
     Options opt_;
     ICaptureSink* sink_ = nullptr;
     std::vector<Segment> segments_;
+    std::vector<std::vector<uint8_t>> jpegs_; // --test-jpeg-dir
     Plane bg_[2];
     std::thread thread_;
     std::atomic<bool> stop_{false};

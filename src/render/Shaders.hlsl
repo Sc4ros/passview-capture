@@ -113,16 +113,62 @@ float4 PSNv12(VSOut i) : SV_Target
     return YuvToRgb(luma, chroma.x, chroma.y);
 }
 
-// Planar Y / Cb / Cr (decoded MJPEG, any chroma subsampling).
+// Planar Y / Cb / Cr: MJPEG decoded by PassView (8-bit planes) or cleaned by CSDeblock (16-bit float
+// planes), any chroma subsampling. Subsampled colour is rebuilt from the pixels' brightness exactly as in
+// PSNv12 (same fit over the 2x2 nearest colour samples), each colour sample's brightness being the mean
+// of the pixels it covers (2x1 for the 4:2:2 of capture cards, 2x2 for 4:2:0). Full-resolution colour is
+// read as is; a grayscale JPEG comes with 1x1 neutral colour planes.
+// Measured on pictures through a capture card's JPEG (4:2:2, quality 75), against a bilinear read: 0.1 dB
+// closer on game pictures, 0.9 dB on pictures with clean edges, 0.15 dB further on game recordings whose
+// own colour was already blurred by their video encoder.
 Texture2D<float> texCb : register(t1);
 Texture2D<float> texCr : register(t2);
 
+float LumaUnder(int2 c, int2 sub, int2 lumaLast)
+{
+    float sum = 0.0;
+    [loop] for (int dy = 0; dy < sub.y; ++dy)
+        [loop] for (int dx = 0; dx < sub.x; ++dx) sum += texY.Load(int3(min(c * sub + int2(dx, dy), lumaLast), 0));
+    return sum / float(sub.x * sub.y);
+}
+
 float4 PSPlanar(VSOut i) : SV_Target
 {
-    float luma = texY.Load(int3((int)i.pos.x, (int)i.pos.y, 0));
-    float cb = texCb.SampleLevel(linearClamp, i.uv, 0);
-    float cr = texCr.SampleLevel(linearClamp, i.uv, 0);
-    return YuvToRgb(luma, cb, cr);
+    const int2 p = int2(i.pos.xy);
+    const float luma = texY.Load(int3(p, 0));
+    uint lw, lh, cw, ch;
+    texY.GetDimensions(lw, lh);
+    texCb.GetDimensions(cw, ch);
+    if (cw == lw && ch == lh) return YuvToRgb(luma, texCb.Load(int3(p, 0)), texCr.Load(int3(p, 0)));
+    if (cw <= 1 && ch <= 1) return YuvToRgb(luma, texCb.Load(int3(0, 0, 0)), texCr.Load(int3(0, 0, 0)));
+
+    const int2 sub = int2((lw + cw - 1) / cw, (lh + ch - 1) / ch); // pixels per colour sample
+    const int2 last = int2(cw, ch) - 1, lumaLast = int2(lw, lh) - 1;
+    const float2 c = (float2(p) + 0.5) / float2(sub) - 0.5;
+    const float2 cf = floor(c);
+    const float2 t = c - cf;
+    const int2 c0 = clamp(int2(cf), int2(0, 0), last), c1 = clamp(int2(cf) + 1, int2(0, 0), last);
+    const int2 k10 = int2(c1.x, c0.y), k01 = int2(c0.x, c1.y);
+    const float2 s00 = float2(texCb.Load(int3(c0, 0)), texCr.Load(int3(c0, 0)));
+    const float2 s10 = float2(texCb.Load(int3(k10, 0)), texCr.Load(int3(k10, 0)));
+    const float2 s01 = float2(texCb.Load(int3(k01, 0)), texCr.Load(int3(k01, 0)));
+    const float2 s11 = float2(texCb.Load(int3(c1, 0)), texCr.Load(int3(c1, 0)));
+    const float2 bilinear = lerp(lerp(s00, s10, t.x), lerp(s01, s11, t.x), t.y);
+    const float4 yl = float4(LumaUnder(c0, sub, lumaLast), LumaUnder(k10, sub, lumaLast),
+                             LumaUnder(k01, sub, lumaLast), LumaUnder(c1, sub, lumaLast));
+
+    const float4 quarter = 0.25;
+    const float4 cb = float4(s00.x, s10.x, s01.x, s11.x), cr = float4(s00.y, s10.y, s01.y, s11.y);
+    const float my = dot(yl, quarter);
+    const float vy = dot(yl * yl, quarter) - my * my + kChromaEps;
+    const float2 mc = float2(dot(cb, quarter), dot(cr, quarter));
+    const float2 vc = float2(dot(cb * cb, quarter), dot(cr * cr, quarter)) - mc * mc + kChromaEps;
+    const float2 cov = float2(dot(yl * cb, quarter), dot(yl * cr, quarter)) - my * mc;
+    const float2 fitted = mc + cov / vy * (luma - my);
+    const float2 trust = saturate(cov * cov / (vy * vc));
+    const float2 lo = min(min(s00, s10), min(s01, s11)), hi = max(max(s00, s10), max(s01, s11));
+    const float2 chroma = clamp(lerp(bilinear, fitted, trust), lo, hi);
+    return YuvToRgb(luma, chroma.x, chroma.y);
 }
 
 // Pass 2: scale the RGBA frame into the window.

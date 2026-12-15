@@ -27,6 +27,10 @@ struct Settings {
     bool stretch = false; // false = keep aspect ratio
     float sharpness = 0.0f; // "Netteté" on screen: 0 = off, up to 1 (AMD CAS)
     ColorRangeOverride colorRange = ColorRangeOverride::Auto;
+    // "Nettoyer la compression": a USB 2.0 card sends JPEG (MJPEG). PassView then takes that JPEG instead of
+    // Windows' decode of it, and removes its 8x8 squares and ringing on the GPU (Deblock.hlsl), without
+    // moving away from what the card sent. Nothing changes for cards that send uncompressed pictures.
+    bool jpegCleanup = true;
     bool showStats = false;
     // "Images générées": in-between pictures for 30 images/s games, computed by RIFE (+2 capture
     // frames of latency while a 30 images/s game is detected).

@@ -20,6 +20,8 @@ struct AppOptions {
     int precision = 0;
     // --fluidite: 0 = saved setting, 1 = Normale, 2 = Max (this run only)
     int smooth = 0;
+    // --nettoyage: 0 = saved setting, 1 = off, 2 = on (this run only)
+    int jpegCleanup = 0;
 
     // Virtual camera registration, run in a separate (possibly elevated) PassView process.
     enum class CameraCommand { None, Install, Uninstall } cameraCommand = CameraCommand::None;

@@ -71,6 +71,14 @@ AppOptions ParseCommandLine()
         } else if (a == L"--test-fps") {
             o.pipeline.testFps = _wtof(next().c_str());
             if (o.pipeline.testFps < 10.0 || o.pipeline.testFps > 240.0) o.error = "--test-fps : de 10 à 240 images/s";
+        } else if (a == L"--test-jpeg-dir") {
+            o.pipeline.testJpegDir = next();
+            if (o.pipeline.testPattern.empty()) o.pipeline.testPattern = L"1";
+        } else if (a == L"--nettoyage") {
+            const std::wstring v = ToLower(next());
+            if (v == L"off" || v == L"non") o.jpegCleanup = 1;
+            else if (v == L"on" || v == L"oui") o.jpegCleanup = 2;
+            else o.error = "--nettoyage : on ou off";
         } else if (a == L"--test-mjpeg") {
             o.pipeline.testMjpeg = true;
         } else if (a == L"--test-mjpeg-noisy") {
@@ -124,6 +132,7 @@ Usage: PassView.exe [options]
   --frame-gen <on|off>     Images générées (RIFE, +33 ms) pour cette fois : activées ou non
   --precision <normale|haute>  Précision du mouvement des images générées, pour cette fois
   --fluidite <normale|max>  Fluidité des images générées (max : +17 ms, moins d'à-coups), pour cette fois
+  --nettoyage <on|off>     Nettoyer la compression (cartes USB 2.0, qui envoient du JPEG), pour cette fois
   --run-seconds <N>        Mesure pendant N secondes, exporte un CSV et quitte
   --test-source <motif>    Remplace la carte par une source de test (développement) :
                            2 = jeu à 30 i/s, 1 = 60 i/s, 2,3 = 24 i/s, fixe = image fixe,
@@ -131,6 +140,7 @@ Usage: PassView.exe [options]
                            --mode WxH choisit la taille, --test-mjpeg envoie du MJPEG
                            (--test-mjpeg-noisy : encodeur imparfait), --test-fps 59.93
                            son vrai rythme (60 par défaut)
+  --test-jpeg-dir <dossier>  La source de test envoie ces fichiers JPEG (MJPEG d'une carte), en boucle
   --camera-install <user|machine> [nom]
                            Installe la caméra virtuelle (user = sans droits admin)
   --camera-uninstall <user|machine>

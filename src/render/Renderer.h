@@ -46,6 +46,10 @@ public:
     bool SubmitYuv(const YuvFrame& frame);
     void DropFrame() { hasFrame_ = false; }
     void SetColorRange(ColorRangeOverride r) { colorRange_ = r; }
+    // "Nettoyer la compression": MJPEG decoded by PassView is cleaned on the GPU (CSDeblock) before
+    // the conversion, with the JPEG's own quantization steps. No effect on NV12 / YUY2.
+    void SetJpegCleanup(bool on) { jpegCleanup_ = on; }
+    bool JpegCleanupUsed() const { return jpegCleanupUsed_; } // the last frame was cleaned
     bool HasFrame() const { return hasFrame_; }
     // Current picture as RGBA at native size (input of the virtual camera).
     ID3D11ShaderResourceView* FrameSrv() const { return hasFrame_ ? frameSrv_.Get() : nullptr; }
@@ -95,6 +99,14 @@ private:
     bool UploadPlane(DynTex& t, const uint8_t* src, int64_t srcPitch, uint32_t rowBytes, uint32_t rows);
     void SetColorParams(bool bt709, bool fullRange, uint32_t w, uint32_t h);
     void Convert(ID3D11PixelShader* ps, ID3D11ShaderResourceView* const* srvs, UINT count);
+    struct CleanPlane {
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+        Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> uav;
+        uint32_t w = 0, h = 0;
+    };
+    // Cleans one decoded plane into out (R16_FLOAT). False if the GPU objects could not be made.
+    bool CleanPlaneJpeg(ID3D11ShaderResourceView* in, uint32_t w, uint32_t h, const float steps[64], CleanPlane& out);
 
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
@@ -117,6 +129,11 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Buffer> sharpenCb_;
     float sharpenParams_[4] = {}; // what sharpenCb_ holds
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> neutralChroma_; // 1x1 = 128, for grayscale JPEG
+    Microsoft::WRL::ComPtr<ID3D11ComputeShader> csDeblock_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> deblockCb_;
+    CleanPlane clean_[3];
+    bool jpegCleanup_ = false;
+    bool jpegCleanupUsed_ = false;
 
     DynTex yuy2_, lumaY_, chromaUV_, planeCb_, planeCr_;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> frameTex_;
