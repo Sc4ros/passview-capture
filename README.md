@@ -122,14 +122,17 @@ La caméra virtuelle ne transporte que l'image. Pour le son dans OBS :
   FidelityFX CAS, images générées comprises. Les bords et les petits détails ressortent, les zones
   unies restent propres. ≈ 0,1 ms de calcul, aucune latence en plus ; 50 % est un bon départ. La
   caméra virtuelle reçoit l'image d'origine.
-- **Nettoyer la compression** (Affichage, activé par défaut) : les cartes USB 2.0 ne peuvent pas
+- **Nettoyer la compression** (Affichage, expérimental, désactivé par défaut depuis la 1.3.11 : avec
+  une vraie carte USB 2.0, il a fait perdre des images et un PC s'est figé peu après, cause encore
+  cherchée) : les cartes USB 2.0 ne peuvent pas
   envoyer l'image brute en 1080p60, alors elles la compressent en JPEG, comme une photo : petits
   carrés, contours qui bavent. PassView prend alors ce JPEG lui-même (au lieu de la version que Windows
   en décode), le décompresse sur la carte graphique et en efface les défauts (≈ 1 ms), sans jamais
   s'éloigner de ce que la carte a envoyé. Mesuré avec les tables JPEG d'une vraie
   carte sur 13 images : 0,7 dB plus proche de l'image d'origine en moyenne, jamais moins. Sans effet sur les cartes
   qui envoient l'image sans compression (USB 3).
-- **Décompresser sur la carte graphique** (Avancé, activé par défaut) : le JPEG de la carte est
+- **Décompresser sur la carte graphique** (Avancé, activé par défaut, sert seulement avec « Nettoyer la
+  compression ») : le JPEG de la carte est
   décompressé par la carte graphique, au lieu du processeur. L'image est la même, à l'octet près, mais
   elle est prête environ 1 ms plus tôt (0,6 ms avec la VSync). Les images abîmées repassent toutes
   seules par le processeur.
@@ -275,7 +278,8 @@ Works with any console and any UVC (driverless) capture card.
 - **Sharpness (option)**: AMD FidelityFX CAS on screen, generated frames included (Settings ›
   Display › Netteté). About 0.1 ms of GPU work, no added latency. The virtual camera gets the
   original picture.
-- **JPEG cleanup (on by default)**: a USB 2.0 card cannot carry 1080p60 uncompressed, so it sends
+- **JPEG cleanup (experimental, off by default since 1.3.11: with a real USB 2.0 card it lost frames and
+  a PC froze soon after, cause still being looked for)**: a USB 2.0 card cannot carry 1080p60 uncompressed, so it sends
   JPEG; the NV12 it seems to offer is Windows decoding that JPEG. PassView takes the card's JPEG itself,
   decodes it on the GPU and removes its 8x8 squares and ringing there (≈ 1 ms) without
   moving away from what the card sent (Settings › Display › Nettoyer la compression). No effect on cards

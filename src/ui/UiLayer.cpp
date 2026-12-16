@@ -598,7 +598,9 @@ void UiLayer::DrawSettingsPanel(const UiFrameInput& in, UiActions& out)
 
     ImGui::Dummy(ImVec2(0, S(4)));
     ImGui::BeginGroup();
-    SettingLabel("Nettoyer la compression",
+    SettingLabel("Nettoyer la compression (expérimental)",
+        "Désactivé par défaut : avec une vraie carte USB 2.0, il a fait perdre des images et un PC s'est figé "
+        "peu après ; la cause est encore cherchée. "
         "Les cartes USB 2.0 compressent l'image en JPEG, comme une photo : petits carrés, contours qui "
         "bavent. PassView reçoit alors ce JPEG lui-même et en efface les défauts sur la carte graphique "
         "(≈ 1 ms de calcul), sans jamais s'éloigner de ce que la carte a envoyé. Ne change rien pour les "

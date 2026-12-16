@@ -18,6 +18,11 @@ namespace {
 
 constexpr double kNoSignalAfterMs = 1500.0;
 constexpr DWORD kRetryDelayMs = 1000;
+// A card closed this recently is not reopened yet: its driver and Windows' camera service get time to let
+// go of the old stream. A setting switched off and on again within 6 s reopened the card twice while the
+// old stream was being torn down, and the PC froze seconds later (GPU timeout, 2026-12-16): the cause is
+// not proven, the pause costs nothing.
+constexpr double kSettleMs = 1500.0;
 
 std::string ExplainOpenError(HRESULT hr)
 {
@@ -348,6 +353,7 @@ void VideoPipeline::CloseCapture()
     if (capture_) {
         capture_->Close();
         capture_.Reset();
+        lastCloseQpc_ = time::Now();
     }
     test_.reset();
     decoder_.Stop();
@@ -391,6 +397,13 @@ void VideoPipeline::Run()
             }
         }
         if (!open) {
+            if (lastCloseQpc_) {
+                const double since = time::ToMs(time::Now() - lastCloseQpc_);
+                if (since < kSettleMs) {
+                    WaitForSingleObject(wake_, static_cast<DWORD>(kSettleMs - since) + 1);
+                    continue; // another change may have come in meanwhile: take it first
+                }
+            }
             open = TryOpen();
             quietReopen_ = false;
             if (!open) {

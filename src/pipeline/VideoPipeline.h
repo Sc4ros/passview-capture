@@ -113,6 +113,7 @@ private:
     std::atomic<bool> reopen_{false};
     bool quietReopen_ = false;      // keep the "no signal" message while reopening
     int64_t lastOpenQpc_ = 0;
+    int64_t lastCloseQpc_ = 0; // when an open card was last closed (kSettleMs before the next open)
     double noSignalRetryMs_ = 0;    // back-off for the no-signal watchdog
     std::thread thread_;
     HANDLE wake_ = nullptr;

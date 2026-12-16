@@ -30,7 +30,10 @@ struct Settings {
     // "Nettoyer la compression": a USB 2.0 card sends JPEG (MJPEG). PassView then takes that JPEG instead of
     // Windows' decode of it, and removes its 8x8 squares and ringing on the GPU (Deblock.hlsl), without
     // moving away from what the card sent. Nothing changes for cards that send uncompressed pictures.
-    bool jpegCleanup = true;
+    // Off by default since 1.3.11: on 2026-12-16 the first long session with it on a real USB 2.0 card lost
+    // most frames and ended in a frozen PC, cause not found yet. Stored under a new name so that 1.3.9 and
+    // 1.3.10's "on" does not carry over.
+    bool jpegCleanup = false;
     bool showStats = false;
     // "Images générées": in-between pictures for 30 images/s games, computed by RIFE (+2 capture
     // frames of latency while a 30 images/s game is detected).
