@@ -184,13 +184,23 @@ bool SaveSettings(const Settings& s)
     auto tmp = path;
     tmp += L".tmp";
     {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        if (!out) {
+        // Written and flushed to the disk before it replaces settings.json: a PC that loses power or
+        // freezes right after a save used to leave a settings.json full of zeros (the rename reached the
+        // disk, the bytes had not), and every setting was lost.
+        const std::string text = j.dump(2);
+        HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (f == INVALID_HANDLE_VALUE) {
             log::Error("Impossible d'écrire {}", Utf8(tmp.wstring()));
             return false;
         }
-        out << j.dump(2);
-        if (!out.good()) return false;
+        DWORD written = 0;
+        const bool ok = WriteFile(f, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) &&
+                        written == text.size() && FlushFileBuffers(f);
+        CloseHandle(f);
+        if (!ok) {
+            log::Error("Impossible d'écrire {} (erreur {})", Utf8(tmp.wstring()), GetLastError());
+            return false;
+        }
     }
     if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         log::Error("Impossible de remplacer settings.json (erreur {})", GetLastError());
