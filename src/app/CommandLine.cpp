@@ -100,6 +100,11 @@ AppOptions ParseCommandLine()
             if (v == L"normale" || v == L"normal") o.smooth = 1;
             else if (v == L"max") o.smooth = 2;
             else o.error = "Valeur inconnue pour --fluidite: " + Utf8(v) + " (normale ou max)";
+        } else if (a == L"--double30") {
+            const std::wstring v = ToLower(next());
+            if (v == L"on") o.double30 = 2;
+            else if (v == L"off") o.double30 = 1;
+            else o.error = "Valeur inconnue pour --double30: " + Utf8(v) + " (on ou off)";
         } else if (a == L"--run-seconds") {
             const std::wstring v = next();
             o.runSeconds = _wtof(v.c_str());
@@ -134,6 +139,7 @@ Usage: PassView.exe [options]
   --frame-gen <on|off>     Images générées (RIFE, +33 ms) pour cette fois : activées ou non
   --precision <normale|haute>  Précision du mouvement des images générées, pour cette fois
   --fluidite <normale|max>  Fluidité des images générées (max : +17 ms, moins d'à-coups), pour cette fois
+  --double30 <on|off>      Carte à 30 images/s : 60 à l'écran avec les images générées, pour cette fois
   --nettoyage <on|off>     Nettoyer la compression (cartes USB 2.0, qui envoient du JPEG), pour cette fois
   --run-seconds <N>        Mesure pendant N secondes, exporte un CSV et quitte
   --test-source <motif>    Remplace la carte par une source de test (développement) :

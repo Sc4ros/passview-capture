@@ -5,6 +5,7 @@
 #include <objbase.h>
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include "capture/DeviceEnum.h"
@@ -199,6 +200,10 @@ bool VideoPipeline::OpenTestSource()
     mode.height = o.height & ~1u;
     mode.fpsNum = 60;
     mode.fpsDen = 1;
+    if (o.fps < 40.0) { // a card at 30 images/s says so (a card's "60" stays 60 even when it sends 59.93)
+        mode.fpsNum = static_cast<uint32_t>(std::lround(o.fps * 1000.0));
+        mode.fpsDen = 1000;
+    }
     mode.format = o.mjpeg ? PixelFormat::MJPEG : PixelFormat::NV12;
     {
         std::lock_guard lock(statusMutex_);

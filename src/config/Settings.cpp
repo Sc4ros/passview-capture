@@ -95,6 +95,7 @@ Settings LoadSettings()
         Read(d, "frameGenerationPrecision", precision);
         s.frameGenHighPrecision = precision == "high";
         Read(d, "frameGenerationSmooth", s.frameGenSmooth);
+        Read(d, "frameGenerationDouble30", s.frameGenDouble);
         std::string range;
         Read(d, "colorRange", range);
         s.colorRange = range == "limited" ? ColorRangeOverride::Limited
@@ -157,6 +158,7 @@ bool SaveSettings(const Settings& s)
         {"frameGeneration", s.frameGen},
         {"frameGenerationPrecision", s.frameGenHighPrecision ? "high" : "normal"},
         {"frameGenerationSmooth", s.frameGenSmooth},
+        {"frameGenerationDouble30", s.frameGenDouble},
         {"colorRange", RangeName(s.colorRange)},
     };
     j["audio"] = {

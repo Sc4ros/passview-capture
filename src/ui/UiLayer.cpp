@@ -672,6 +672,8 @@ void UiLayer::DrawSettingsPanel(const UiFrameInput& in, UiActions& out)
             state = "Chargement de RIFE… (les images passent directement en attendant)";
         else if (in.frameGenActive)
             state = "Actif : une image sur deux est calculée par RIFE sur " + in.rifeInfo + ".";
+        else if (in.cardAt30 && !s.frameGenDouble)
+            state = "En veille : ta carte n'envoie que 30 images/s. Active « Carte à 30 images/s » plus bas.";
         else
             state = "En veille : rien n'est ajouté (jeu à plus de 30 images/s ou image fixe).";
         const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -717,6 +719,19 @@ void UiLayer::DrawSettingsPanel(const UiFrameInput& in, UiActions& out)
         if (Segmented("##smooth", &smooth, {"Normale", "Max"}, full)) {
             s.frameGenSmooth = smooth == 1;
             out.smoothChanged = out.settingsChanged = true;
+        }
+
+        ImGui::Dummy(ImVec2(0, S(4)));
+        ImGui::BeginGroup();
+        SettingLabel("Carte à 30 images/s : 60 à l'écran",
+            "Pour les cartes qui n'envoient que 30 images/s au PC : PassView ajoute une image calculée par RIFE "
+            "entre deux images de la carte. Même délai que les images générées (33 ms, 50 en fluidité Max). "
+            "Sans effet avec une carte à 60 images/s.");
+        ImGui::EndGroup();
+        {
+            const float sw = ImGui::GetFrameHeight() * 0.82f * 1.75f;
+            ImGui::SameLine(full - sw);
+            if (ToggleSwitch("##double30", &s.frameGenDouble)) out.doubleChanged = out.settingsChanged = true;
         }
     }
 

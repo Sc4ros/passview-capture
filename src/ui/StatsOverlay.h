@@ -22,6 +22,7 @@ struct OverlayInputs {
     std::string gpuName;
     int frameGen = 0; // 0 = off, 1 = on but the game already sends 60 images/s, 2 = generating
     int frameGenDelayFrames = 2;  // capture frames generated frames hold each real picture back (3: Fluidité max)
+    bool halfFrames = false;      // a card at 30 images/s made 60 (App::Doubling): those frames are half frames
     uint64_t generatedFrames = 0;
     int rifeState = 0;            // RifeEngine::State
     float rifeMs = 0;

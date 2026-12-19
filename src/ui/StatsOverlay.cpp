@@ -108,7 +108,7 @@ void StatsOverlay::Draw(const OverlayInputs& in)
     ImGui::Separator();
 
     // Generated frames hold each real picture back on purpose: two capture frames (three: Fluidité max).
-    const double period = captureFps_ > 1.0 ? 1000.0 / captureFps_ : 1000.0 / 60.0;
+    const double period = (captureFps_ > 1.0 ? 1000.0 / captureFps_ : 1000.0 / 60.0) / (in.halfFrames ? 2.0 : 1.0);
     const double planned = in.frameGen == 2 ? in.frameGenDelayFrames * period : 0.0;
 
     const StatSummary added = st.ArrivalToPresent(kWindow);

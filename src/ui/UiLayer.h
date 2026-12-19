@@ -32,6 +32,7 @@ struct UiFrameInput {
     const CameraInstallInfo* cameraInstall = nullptr;
     bool cameraBusy = false; // an install/uninstall is running
     bool frameGenActive = false; // a 30 images/s game is being doubled by RIFE
+    bool cardAt30 = false;       // the card itself sends 30 images/s (or less): see "Carte à 30 images/s"
     int rifeState = 0;           // RifeEngine::State: 0 off, 1 loading, 2 ready, 3 failed
     std::string rifeInfo;        // GPU name, or why RIFE is unavailable
     bool precisionFallback = false; // Précision Haute asked, Normale used (the GPU did not keep up)
@@ -51,6 +52,7 @@ struct UiActions {
     bool frameGenToggled = false;
     bool precisionChanged = false; // Précision du mouvement
     bool smoothChanged = false;    // Fluidité (normale / max)
+    bool doubleChanged = false;    // Carte à 30 images/s : 60 à l'écran
     bool openLogsFolder = false;
     bool openUpdatePage = false; // release page of the newer version, in the browser
     bool exportCsv = false;

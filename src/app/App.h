@@ -54,6 +54,13 @@ private:
     void NoteVsyncWait(double waitedMs, double frameMs, bool keepOne);
     bool CatchUpDue() const { return queuedStreak_ >= catchUpAfter_; }
     bool CatchUpForced() const; // due for a while: no longer waits for a frame repeating the picture on screen
+    // "Carte à 30 images/s : 60 à l'écran". A card that sends 30 images/s never sends a picture twice, so
+    // generated frames had nothing to replace. With this on, halfway between two of its pictures the last
+    // one is given to FrameGen once more, as the copy a 60 Hz signal would carry, and RIFE's in-between takes
+    // its place: 60 images/s on screen, with the usual delay of generated frames. FrameGen then counts half
+    // frames (FrameTiming::seq = the card's number x 2, + 1 halfway).
+    bool Doubling(const PipelineStatus& s) const;
+    void ArmHalfTick(int64_t dueQpc); // 0: none due
     // Virtual camera registration runs in a helper process, on a worker thread.
     void StartCameraJob(bool install, bool machine, bool silent);
     void PollCameraJob();
@@ -142,6 +149,10 @@ private:
     float dpiScale_ = 1.0f;
     int64_t lastRenderQpc_ = 0;
     int64_t lastFrameQpc_ = 0;
+    HANDLE halfTimer_ = nullptr;  // wakes the loop when the halfway copy is due (see Doubling)
+    int64_t halfDueQpc_ = 0;
+    uint64_t lastCaptureSeq_ = 0; // the card's number of its last picture
+    bool doubling_ = false;
     int64_t settingsDirtyQpc_ = 0;
     uint64_t presentedFrames_ = 0;
 };

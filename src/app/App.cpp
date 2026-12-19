@@ -45,6 +45,8 @@ constexpr double kQueuedMs = 6.0; // shorter waits are left alone (the next fram
 constexpr int kCatchUpStreak = 30;
 constexpr int kCatchUpMaxStreak = 960; // when skipping did not help: doubled each time, up to ~16 s
 constexpr int kCatchUpGrace = 180;     // 3 s
+// "Carte à 30 images/s : 60 à l'écran" (App::Doubling) for cards sending fewer images per second than this.
+constexpr double kDoubleBelowFps = 40.0;
 
 std::mutex g_saveMutex;
 
@@ -77,12 +79,13 @@ int App::Run(const AppOptions& options)
     settings_ = LoadSettings();
     // A benchmark run (--run-seconds) must not touch the user's settings.
     persistSettings_ = options.runSeconds <= 0 && options.pipeline.testPattern.empty() && options.frameGen == 0 &&
-                       options.precision == 0 && options.smooth == 0 && options.jpegCleanup == 0;
+                       options.precision == 0 && options.smooth == 0 && options.jpegCleanup == 0 && options.double30 == 0;
     if (options.vsync) settings_.vsync = true;
     if (options.showStats || options.runSeconds > 0) settings_.showStats = true;
     if (options.frameGen) settings_.frameGen = options.frameGen >= 2;
     if (options.precision) settings_.frameGenHighPrecision = options.precision >= 2;
     if (options.smooth) settings_.frameGenSmooth = options.smooth >= 2;
+    if (options.double30) settings_.frameGenDouble = options.double30 >= 2;
     if (options.jpegCleanup) settings_.jpegCleanup = options.jpegCleanup >= 2;
     if (options.runSeconds > 0) settings_.firstRunDone = true;
     ui_.Init(&settings_);
@@ -140,13 +143,18 @@ int App::Run(const AppOptions& options)
 
     const int64_t start = time::Now();
     const HANDLE frameEvent = pipeline_.FrameReadyEvent();
+    // The halfway copy of a card at 30 images/s (see Doubling) must come on time: a high-resolution timer
+    // (Windows 10 1803 and later), else a plain one (timeBeginPeriod(1) keeps it within about 1 ms).
+    halfTimer_ = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!halfTimer_) halfTimer_ = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+    const HANDLE waits[2] = {frameEvent, halfTimer_};
     bool running = true;
     while (running) {
         const PipelineState state = pipeline_.Status().state;
         const bool idleUi = state == PipelineState::Streaming && !ui_.IsInteractive();
         const DWORD timeout = idleUi ? static_cast<DWORD>(kStallRedrawMs) : static_cast<DWORD>(kIdleRedrawMs);
         // Wakes up the instant a frame is ready OR a window message arrives: no fixed-rate loop.
-        MsgWaitForMultipleObjectsEx(1, &frameEvent, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        MsgWaitForMultipleObjectsEx(halfTimer_ ? 2 : 1, waits, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -173,6 +181,10 @@ int App::Run(const AppOptions& options)
     }
 
     SetThreadExecutionState(ES_CONTINUOUS); // the screen may turn off again
+    if (halfTimer_) {
+        CloseHandle(halfTimer_);
+        halfTimer_ = nullptr;
+    }
     audio_.Stop();
     camera_.Stop();
     if (cameraJob_.joinable()) cameraJob_.join();
@@ -494,6 +506,8 @@ void App::ApplyUiActions(const ui::UiActions& a)
         stats_.Reset(); // the latency changes: start the measurement again
         log::Info("Images générées: fluidité {}", settings_.frameGenSmooth ? "max (+1 image de délai)" : "normale");
     }
+    if (a.doubleChanged)
+        log::Info("Images générées: carte à 30 images/s : 60 à l'écran {}", settings_.frameGenDouble ? "activé" : "désactivé");
     if (a.audioChanged) audio_.Configure(MakeAudioConfig(pipeline_.Status()));
     if (a.cameraToggled) {
         camera_.SetEnabled(settings_.virtualCamEnabled);
@@ -636,6 +650,7 @@ void App::LogMinute(const PipelineStatus& status)
             late, pairs ? 100.0 * double(late) / double(pairs) : 0.0, m.held - o.held, rife_.AverageMs(),
             settings_.frameGenHighPrecision && !precisionFallback_ ? "Haute" : "Normale",
             settings_.frameGenSmooth ? ", fluidité max" : "");
+        if (doubling_) line += ", carte à 30 images/s doublée";
         if (m.fast > o.fast) line += std::format(", dont {} en caméra très rapide (RIFE en demi-taille)", m.fast - o.fast);
     }
     log::Info("{}", line);
@@ -643,6 +658,27 @@ void App::LogMinute(const PipelineStatus& status)
 }
 
 bool App::CatchUpForced() const { return queuedStreak_ >= catchUpAfter_ + kCatchUpGrace; }
+
+bool App::Doubling(const PipelineStatus& s) const
+{
+    const double fps = s.mode.Fps();
+    return settings_.frameGen && settings_.frameGenDouble && s.state == PipelineState::Streaming && fps > 1.0 &&
+           fps < kDoubleBelowFps;
+}
+
+void App::ArmHalfTick(int64_t dueQpc)
+{
+    halfDueQpc_ = dueQpc;
+    if (!halfTimer_) return;
+    if (!dueQpc) {
+        CancelWaitableTimer(halfTimer_);
+        return;
+    }
+    // Relative time, in 100 ns units (negative = from now); at least 1 so that it is never absolute.
+    LARGE_INTEGER due;
+    due.QuadPart = -std::max<LONGLONG>(1, static_cast<LONGLONG>(time::ToMs(dueQpc - time::Now()) * 10000.0));
+    SetWaitableTimer(halfTimer_, &due, 0, nullptr, nullptr, FALSE);
+}
 
 void App::NoteVsyncWait(double waitedMs, double frameMs, bool keepOne)
 {
@@ -726,13 +762,32 @@ void App::Tick(bool force)
     // 1. Newest frame only (anything older was already dropped upstream).
     std::optional<RawFrame> raw = pipeline_.TakeRawFrame();
     const YuvFrame* yuv = raw ? nullptr : pipeline_.AcquireDecodedFrame();
-    const bool newFrame = raw.has_value() || yuv != nullptr;
+    const bool realFrame = raw.has_value() || yuv != nullptr;
 
     PollCameraJob();
     const PipelineStatus status = pipeline_.Status();
     UpdateAudio(status);
     const bool streaming = status.state == PipelineState::Streaming;
     const int64_t now = time::Now();
+    // A card at 30 images/s: halfway to its next picture, the last one comes once more (see Doubling).
+    const bool doubling = Doubling(status);
+    if (doubling != doubling_) {
+        doubling_ = doubling;
+        ArmHalfTick(0);
+        frameGen_.Reset(); // its frame numbers change scale
+        displaySrv_.Reset();
+        stats_.Reset();
+        if (doubling)
+            log::Info("Images générées: la carte envoie {:.2f} images/s, PassView en fait {:.2f} (une copie à mi-chemin, "
+                      "remplacée par l'image de RIFE)", status.mode.Fps(), status.mode.Fps() * 2.0);
+        else if (settings_.frameGen)
+            log::Info("Images générées: rythme de la carte gardé tel quel");
+    }
+    const bool halfTick = !realFrame && doubling && halfDueQpc_ && now >= halfDueQpc_ - time::FromMs(0.3) &&
+                          renderer_.HasFrame();
+    if (halfTick || realFrame) ArmHalfTick(0); // a picture from the card first: no copy of the one before
+    else if (doubling && halfDueQpc_) ArmHalfTick(halfDueQpc_); // woken a little early: wait for it again
+    const bool newFrame = realFrame || halfTick;
     const double sinceRender = time::ToMs(now - lastRenderQpc_);
     if (!newFrame && !force && !resizePending_) {
         // No new picture: nothing to present, unless the user is interacting with the UI. While the
@@ -785,8 +840,17 @@ void App::Tick(bool force)
     FrameTiming ft;
     bool submitted = false;
     int64_t frameReady = 0; // this frame's arrival (decoded, for MJPEG)
-    if (newFrame) {
-        ft.seq = raw ? raw->seq : yuv->seq;
+    if (halfTick) {
+        // The card's last picture once more, still in the renderer (its signature too): FrameGen sees the
+        // copy a 60 Hz signal would have brought, and shows its in-between instead.
+        ft.seq = lastCaptureSeq_ * 2 + 1;
+        ft.tArrival = now;
+        ft.tUploaded = now;
+        frameReady = now;
+        submitted = true;
+    } else if (newFrame) {
+        lastCaptureSeq_ = raw ? raw->seq : yuv->seq;
+        ft.seq = doubling ? lastCaptureSeq_ * 2 : lastCaptureSeq_;
         ft.tArrival = raw ? raw->tArrival : yuv->tArrival;
         ft.tDevice = raw ? raw->tDevice : yuv->tDevice;
         ft.tDecoded = yuv ? yuv->tDecoded : 0;
@@ -796,6 +860,8 @@ void App::Tick(bool force)
         raw.reset(); // hand the buffer back to Media Foundation right away
         ft.tUploaded = time::Now();
         if (submitted) lastFrameQpc_ = ft.tUploaded;
+        // Its copy: half the card's frame time after this picture was ready.
+        if (doubling && submitted) ArmHalfTick(frameReady + time::FromMs(500.0 / status.mode.Fps()));
     }
     // Frame generation: picks what goes on screen (real picture, held picture or computed one).
     bool countFrame = newFrame && submitted;
@@ -832,7 +898,7 @@ void App::Tick(bool force)
     // with "Fluidité max"). Nothing otherwise.
     {
         const double fps = status.mode.Fps();
-        const double frameMs = fps > 1.0 ? 1000.0 / fps : 1000.0 / 60.0;
+        const double frameMs = (fps > 1.0 ? 1000.0 / fps : 1000.0 / 60.0) / (doubling ? 2.0 : 1.0);
         audio_.SetDelay(settings_.frameGen && frameGen_.Active() ? frameGen_.DelayFrames() * frameMs : 0.0);
     }
     if (!streaming && renderer_.HasFrame() && time::ToMs(now - lastFrameQpc_) > 500.0) {
@@ -900,7 +966,7 @@ void App::Tick(bool force)
     if (!settings_.frameGen && settings_.vsync && newFrame && submitted) shownSig_ = renderer_.Signature();
     if (settings_.vsync && newFrame && submitted && slotQpc) {
         const double fps = status.mode.Fps();
-        NoteVsyncWait(time::ToMs(slotQpc - frameReady), fps > 1.0 ? 1000.0 / fps : 1000.0 / 60.0,
+        NoteVsyncWait(time::ToMs(slotQpc - frameReady), (fps > 1.0 ? 1000.0 / fps : 1000.0 / 60.0) / (doubling ? 2.0 : 1.0),
             settings_.frameGen && frameGen_.Active());
     }
 
@@ -937,12 +1003,14 @@ void App::Tick(bool force)
     in.overlay.gpuName = renderer_.AdapterName();
     in.overlay.frameGen = !settings_.frameGen ? 0 : (frameGen_.Active() ? 2 : 1);
     in.overlay.frameGenDelayFrames = frameGen_.DelayFrames();
+    in.overlay.halfFrames = doubling;
     in.overlay.generatedFrames = frameGen_.Generated();
     in.overlay.rifeState = static_cast<int>(rife_.GetState());
     in.overlay.rifeMs = rife_.AverageMs();
     in.overlay.rifeFrames = frameGen_.RifeFrames();
     in.overlay.rifeLate = frameGen_.RifeLate();
     in.frameGenActive = settings_.frameGen && frameGen_.Active();
+    in.cardAt30 = streaming && status.mode.Fps() > 1.0 && status.mode.Fps() < kDoubleBelowFps;
     in.rifeState = in.overlay.rifeState;
     if (settings_.frameGen) in.rifeInfo = rife_.Description();
     in.precisionFallback = settings_.frameGenHighPrecision && precisionFallback_;
