@@ -120,12 +120,15 @@ public:
         fresh_ = false;
         return &buf_[front_];
     }
+    // A new stream (the card reopened). The renderer may still be reading the frame it took last: that
+    // one stays out of the writer's way (front_ is kept). Setting front_ back to 0 here, as before, let the
+    // decoder write into the very frame the renderer was uploading.
     void Reset()
     {
         std::lock_guard lock(m_);
         fresh_ = false;
-        middle_ = 1;
-        front_ = 0;
+        writing_ = -1;
+        middle_ = (front_ + 1) % 3;
     }
 
 private:
