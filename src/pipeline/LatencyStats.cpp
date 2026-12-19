@@ -11,6 +11,13 @@ namespace pv {
 void LatencyStats::Add(const FrameTiming& t)
 {
     ring_[head_] = t;
+    if (t.gpuMs < 0)
+        for (EarlyGpu& e : early_)
+            if (e.ms >= 0 && e.seq == t.seq) {
+                ring_[head_].gpuMs = e.ms;
+                e = EarlyGpu{};
+                break;
+            }
     head_ = (head_ + 1) % kCapacity;
     count_ = std::min(count_ + 1, kCapacity);
 }
@@ -25,12 +32,16 @@ void LatencyStats::SetGpuTime(uint64_t seq, float ms)
             return;
         }
     }
+    early_[earlyNext_] = EarlyGpu{seq, ms}; // its record comes later
+    earlyNext_ = (earlyNext_ + 1) % early_.size();
 }
 
 void LatencyStats::Reset()
 {
     head_ = 0;
     count_ = 0;
+    early_ = {};
+    earlyNext_ = 0;
 }
 
 template <class F> StatSummary LatencyStats::Summarize(size_t window, F metric) const

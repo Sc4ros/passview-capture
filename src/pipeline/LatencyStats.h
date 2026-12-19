@@ -53,6 +53,14 @@ private:
     std::vector<FrameTiming> ring_ = std::vector<FrameTiming>(kCapacity);
     size_t head_ = 0; // next write position
     size_t count_ = 0;
+    // GPU times of frames not recorded yet: with generated frames a picture reaches the screen (and
+    // its record) two or three capture frames after its GPU work was timed.
+    struct EarlyGpu {
+        uint64_t seq = 0;
+        float ms = -1.0f;
+    };
+    std::array<EarlyGpu, 8> early_{};
+    size_t earlyNext_ = 0;
 };
 
 } // namespace pv
