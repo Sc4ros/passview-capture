@@ -407,15 +407,20 @@ void RifeEngine::Run(std::string preferredGpu)
             res.height = job.height;
             const auto* flow = static_cast<const uint16_t*>(outFlow.data);
             const auto* mask = static_cast<const uint16_t*>(outMask.data);
-            // A half float that overflowed in the network (an infinity, or a NaN) would send the warp's reads
-            // to the picture's corner: a small black square (about 4x4 pixels for one work-size value) on
-            // that in-between. Such values become 0: no motion there, an even mix of A and B.
-            const size_t bad = CopyFinite(flow, plane * 4, res.flow) + CopyFinite(mask, plane, res.mask);
-            if (bad) {
+            // While another program computes on the GPU too, RIFE's result now and then holds infinities or
+            // NaNs over a whole rectangle (RX 9060 XT: up to a few per thousand pictures with a second RIFE
+            // running; the same inputs alone, 400 times out of 400 right). The warp would read those places
+            // from the picture's corner: a dark rectangle on that in-between. They become 0 here (no motion,
+            // an even mix of A and B), and FrameGen shows the real picture when there are more than a few.
+            const size_t badFlow = CopyFinite(flow, plane * 4, res.flow), badMask = CopyFinite(mask, plane, res.mask);
+            res.invalid = badFlow + badMask;
+            if (badFlow + badMask) {
                 const uint64_t n = ++badResults_;
                 if (n <= 3 || n % 100 == 0)
-                    log::Warn("RIFE: {} valeur(s) invalide(s) (infini ou NaN) dans une image calculée, remplacée(s) "
-                              "par « pas de mouvement » ({} image(s) concernée(s) depuis le démarrage)", bad, n);
+                    log::Warn("RIFE: {} valeur(s) invalide(s) (infini ou NaN) dans une image calculée {}x{} à t={:.2f} "
+                              "(mouvement {}, masque {}), remplacée(s) par « pas de mouvement » ({} image(s) concernée(s) "
+                              "depuis le démarrage)",
+                        badFlow + badMask, job.width, job.height, job.timestep, badFlow, badMask, n);
             }
             return true;
         };
@@ -487,6 +492,7 @@ void RifeEngine::Run(std::string preferredGpu)
             }
             r.ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - s).count();
             r.doneQpc = time::Now();
+            const bool damaged = r.invalid > 0;
             averageMs_ = averageMs_.load() * 0.9f + r.ms * 0.1f;
             {
                 std::lock_guard lock(mutex_);
@@ -503,6 +509,12 @@ void RifeEngine::Run(std::string preferredGpu)
                 hasResult_[slot] = true;
             }
             cv_.notify_all();
+            if (damaged) {
+                // The damage stays in RIFE's working memory: on a loaded GPU, the same area came out wrong
+                // in the next 2 results too. That memory is given back, and the next result is made in new.
+                prepared.reset();
+                blobAllocator.clear();
+            }
         }
         prepared.reset();
         net.clear();

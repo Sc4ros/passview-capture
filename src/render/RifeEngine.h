@@ -40,6 +40,7 @@ public:
         std::vector<uint16_t> mask; // 1 plane: weight of A before the sigmoid (FrameGen's shader applies it)
         float ms = 0;               // time spent on the GPU thread
         int64_t doneQpc = 0;        // when it was done (time::Now())
+        size_t invalid = 0;         // infinities / NaNs RIFE gave, already replaced by 0 in flow and mask
     };
 
     RifeEngine() = default;
@@ -95,10 +96,13 @@ private:
 
     std::thread thread_;
     std::atomic<State> state_{State::Off};
+public:
+    uint64_t InvalidResults() const { return badResults_.load(); } // results that held infinities / NaNs
+private:
     std::atomic<bool> stop_{false};
     std::atomic<float> averageMs_{0.0f};
     std::atomic<bool> halfOk_{false};
-    uint64_t badResults_ = 0; // results that held an infinity or a NaN (GPU thread only)
+    std::atomic<uint64_t> badResults_{0}; // results that held an infinity or a NaN
     std::atomic<uint32_t> maxWidth_{960};
     std::atomic<uint32_t> padding_{32};
     std::string modelDir_; // tools only: model files instead of the embedded network

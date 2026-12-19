@@ -476,6 +476,10 @@ bool FrameGen::FinishRife(const Slot& a, const Slot& b, Ticket job, double waitM
     if (!taken || r.width != lw || r.height != lh ||
         r.flow.size() != size_t(pw) * ph * 4 || r.mask.size() != size_t(pw) * ph)
         return false;
+    // On a GPU busy with another program too, RIFE now and then gives infinities or NaNs over a whole
+    // rectangle (see RifeEngine): replaced by "no motion" they would leave a half-wrong in-between. Beyond
+    // a few, the real picture is shown instead, as when RIFE is late.
+    if (r.invalid > r.mask.size() / 100) return false;
     if (dueQpc && r.doneQpc) {
         const double ready = time::ToMs(r.doneQpc - dueQpc); // < 0: done before the frame arrived
         rifeReady_.Add(ready);

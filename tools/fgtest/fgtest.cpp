@@ -352,7 +352,11 @@ int PairMain(const wchar_t* dirW)
         QueryPerformanceFrequency(&f);
         QueryPerformanceCounter(&t0);
         out = fg.InterpolateRifeForTest(gpu.frame.Get(), second.Get(), W, H, &sa, &sb);
-        if (!out) return 1;
+        if (!out) {
+            std::printf("pas d'image calculee (resultats RIFE avec valeurs invalides : %llu)\n",
+                static_cast<unsigned long long>(rife.InvalidResults()));
+            return 1;
+        }
         gpu.Read(out);
         QueryPerformanceCounter(&t1);
         if (i >= 4) ms += double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(f.QuadPart) / 4.0;
@@ -607,6 +611,7 @@ int CadenceMain()
 // fgtest bench [work=<width>] : RIFE's time per picture at a 30 images/s game's pace (the GPU rests
 // between two pictures, as in real use, so its clocks are the real ones).
 int g_benchMix = 0; // bench mix=N: every Nth picture at half the work size (as FrameGen in a very fast camera turn)
+int g_benchInvalid = 0; // results with infinities / NaNs (RifeEngine::Result::invalid): noise input gives them
 
 int BenchMain()
 {
@@ -645,6 +650,7 @@ int BenchMain()
         QueryPerformanceCounter(&a);
         rife.Submit(j);
         if (!rife.Take(i + 1, r, 1000.0)) return 1;
+        if (r.invalid) ++g_benchInvalid;
         QueryPerformanceCounter(&b);
         if (i >= 30) {
             const double t = double(b.QuadPart - a.QuadPart) * 1000.0 / double(f.QuadPart);
@@ -658,6 +664,7 @@ int BenchMain()
     for (double v : ms) sum += v;
     std::sort(ms.begin(), ms.end());
     if (!ms.empty())
+        std::printf("resultats avec valeurs invalides : %d\n", g_benchInvalid);
         std::printf("RIFE %ux%d : moy %.1f ms, mediane %.1f, 95 %% sous %.1f, max %.1f\n", w, int(h), sum / ms.size(),
             ms[ms.size() / 2], ms[ms.size() * 95 / 100], ms.back());
     auto show = [](const char* what, std::vector<double>& v) {
