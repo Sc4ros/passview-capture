@@ -324,7 +324,9 @@ bool App::OnKey(WPARAM key)
     case 'G':
         if (ctrl) return false;
         SetFrameGen(!settings_.frameGen);
-        ui_.ShowToast(settings_.frameGen ? "Images générées activées (+33 ms si le jeu est à 30 i/s)" : "Images générées désactivées",
+        ui_.ShowToast(settings_.frameGen ? (settings_.frameGenSmooth ? "Images générées activées (+50 ms si le jeu est à 30 i/s)"
+                                                                     : "Images générées activées (+33 ms si le jeu est à 30 i/s)")
+                                         : "Images générées désactivées",
             ICON_FILM);
         MarkSettingsDirty();
         return true;
