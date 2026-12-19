@@ -98,6 +98,7 @@ private:
     std::atomic<bool> stop_{false};
     std::atomic<float> averageMs_{0.0f};
     std::atomic<bool> halfOk_{false};
+    uint64_t badResults_ = 0; // results that held an infinity or a NaN (GPU thread only)
     std::atomic<uint32_t> maxWidth_{960};
     std::atomic<uint32_t> padding_{32};
     std::string modelDir_; // tools only: model files instead of the embedded network

@@ -1,8 +1,10 @@
 #include "render/RifeEngine.h"
 
 #include <windows.h>
+#include <emmintrin.h>
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -24,6 +26,33 @@
 #include "util/Time.h"
 
 namespace pv {
+namespace {
+
+// Copies half floats, turning infinities and NaNs (exponent bits all set) into 0. Returns how many there were.
+size_t CopyFinite(const uint16_t* src, size_t n, std::vector<uint16_t>& dst)
+{
+    dst.resize(n);
+    uint16_t* d = dst.data();
+    size_t bad = 0, i = 0;
+    const __m128i expBits = _mm_set1_epi16(0x7C00);
+    for (; i + 8 <= n; i += 8) {
+        __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + i));
+        const __m128i hit = _mm_cmpeq_epi16(_mm_and_si128(v, expBits), expBits);
+        if (const int m = _mm_movemask_epi8(hit)) {
+            bad += static_cast<size_t>(std::popcount(static_cast<unsigned>(m))) / 2;
+            v = _mm_andnot_si128(hit, v);
+        }
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(d + i), v);
+    }
+    for (; i < n; ++i) {
+        const bool b = (src[i] & 0x7C00) == 0x7C00;
+        bad += b;
+        d[i] = b ? 0 : src[i];
+    }
+    return bad;
+}
+
+} // namespace
 namespace {
 
 bool ResourceBytes(int id, const unsigned char*& data, size_t& size)
@@ -378,8 +407,16 @@ void RifeEngine::Run(std::string preferredGpu)
             res.height = job.height;
             const auto* flow = static_cast<const uint16_t*>(outFlow.data);
             const auto* mask = static_cast<const uint16_t*>(outMask.data);
-            res.flow.assign(flow, flow + plane * 4);
-            res.mask.assign(mask, mask + plane);
+            // A half float that overflowed in the network (an infinity, or a NaN) would send the warp's reads
+            // to the picture's corner: a small black square (about 4x4 pixels for one work-size value) on
+            // that in-between. Such values become 0: no motion there, an even mix of A and B.
+            const size_t bad = CopyFinite(flow, plane * 4, res.flow) + CopyFinite(mask, plane, res.mask);
+            if (bad) {
+                const uint64_t n = ++badResults_;
+                if (n <= 3 || n % 100 == 0)
+                    log::Warn("RIFE: {} valeur(s) invalide(s) (infini ou NaN) dans une image calculée, remplacée(s) "
+                              "par « pas de mouvement » ({} image(s) concernée(s) depuis le démarrage)", bad, n);
+            }
             return true;
         };
 
