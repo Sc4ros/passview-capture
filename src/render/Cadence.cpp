@@ -60,7 +60,35 @@ void Cadence::Reset()
     minLimit_ = minLimit;
 }
 
-float Cadence::CopyLimit() const { return std::clamp(kCopyShare * lastChange_, minLimit_, kMaxLimit); }
+float Cadence::CopyNoise() const
+{
+    const size_t n = static_cast<size_t>(std::min<uint64_t>(seen_, changes_.size()));
+    if (n < changes_.size()) return kMaxLimit; // not known yet
+    return *std::min_element(changes_.begin(), changes_.end());
+}
+
+float Cadence::CopyLimit() const
+{
+    // A compressed source: the lowest limit follows how much its copies differ. 1.3.9 to 1.3.11 always
+    // kept 10 levels with the card's JPEG, though most cards' encoders give the very same bytes for the
+    // same picture: slow motion was taken for copies, and a player's game held hundreds of pictures one
+    // frame more each minute ("copies up to 10.0" in the log). Exact copies give the NV12 limit back.
+    // Raised above the NV12 limit only when the last 16 frames really split into two kinds: copies that
+    // differ by about the noise, and new pictures well above it. All alike (a 60 images/s game in slow
+    // motion, a still picture): nothing to raise it for.
+    // Before 16 frames are known, the NV12 limit: starting high would take a slow 60 images/s game's
+    // pictures for copies, and the changes measured from then on would keep it that way.
+    float lo = minLimit_;
+    if (minLimit_ > kMinLimitRaw) {
+        lo = kMinLimitRaw;
+        if (seen_ < changes_.size()) return std::clamp(kCopyShare * lastChange_, lo, kMaxLimit);
+        const float raised = std::clamp(2.0f * CopyNoise() + 2.0f, kMinLimitRaw, minLimit_);
+        const auto above = std::count_if(changes_.begin(), changes_.end(), [&](float c) { return c > raised; });
+        const auto n = static_cast<std::ptrdiff_t>(changes_.size());
+        if (above >= 4 && n - above >= 4) lo = raised;
+    }
+    return std::clamp(kCopyShare * lastChange_, lo, kMaxLimit);
+}
 
 std::string Cadence::History() const
 {
@@ -73,6 +101,7 @@ Cadence::Event Cadence::Add(bool copy, float change)
 {
     if (!copy) lastChange_ = change;
     history_ = (history_ << 1) | (copy ? 1u : 0u);
+    changes_[seen_ % changes_.size()] = change;
     ++seen_;
 
     const int window = static_cast<int>(std::min<uint64_t>(seen_, 16));

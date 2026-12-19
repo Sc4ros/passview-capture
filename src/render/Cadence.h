@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 
@@ -29,8 +30,11 @@ public:
 
     // Smallest limit between a copy and a new picture, in brightness levels. Cards that send the
     // picture uncompressed give copies with (almost) no difference at all: a low limit sees slow
-    // motion. Compressed pictures (MJPEG) differ a little from one copy to the next: kMaxLimit.
+    // motion. Compressed pictures (MJPEG) may differ a little from one copy to the next: up to kMaxLimit,
+    // following how much its copies really differ (CopyNoise()).
     void SetMinLimit(float levels) { minLimit_ = levels; }
+    // The smallest change among the last 16 frames: in a game at 30 images/s, how much two copies differ.
+    float CopyNoise() const;
 
     static constexpr float kMaxLimit = 10.0f;
     static constexpr float kMinLimitRaw = 2.0f;
@@ -38,6 +42,7 @@ public:
 private:
     float minLimit_ = kMaxLimit;
     float lastChange_ = kMaxLimit * 10; // how much the last new picture changed
+    std::array<float, 16> changes_{};   // the last 16 frames' changes (ring, newest at seen_ % 16)
     uint32_t history_ = 0;              // 1 bit per frame, newest in bit 0, 1 = copy
     uint64_t seen_ = 0;                 // frames since Reset()
     bool active_ = false;

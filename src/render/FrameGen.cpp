@@ -570,8 +570,10 @@ FrameGen::Output FrameGen::ProcessFrame(ID3D11Texture2D* frame, ID3D11ShaderReso
         ++starts_;
         log::Info("Images générées: jeu à 30 images/s (ou moins) détecté, génération active ({})", cadence_.History());
     } else if (event != Cadence::Event::None) {
-        log::Info("Images générées: en veille ({}) | écarts: copies jusqu'à {:.1f}, nouvelles dès {:.1f}",
-            event == Cadence::Event::TooFast ? "jeu à plus de 30 images/s" : "image fixe", copyChangeMax_, newChangeMin_);
+        log::Info("Images générées: en veille ({}) | écarts: copies jusqu'à {:.1f}, nouvelles dès {:.1f}, plus petit des 16 "
+                  "derniers {:.1f}",
+            event == Cadence::Event::TooFast ? "jeu à plus de 30 images/s" : "image fixe", copyChangeMax_, newChangeMin_,
+            cadence_.CopyNoise());
     }
     if (event != Cadence::Event::None) {
         copyChangeMax_ = 0;
