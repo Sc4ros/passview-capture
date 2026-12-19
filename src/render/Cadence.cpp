@@ -76,6 +76,13 @@ float Cadence::CopyLimit() const
     // Raised above the NV12 limit only when the last 16 frames really split into two kinds: copies that
     // differ by about the noise, and new pictures well above it. All alike (a 60 images/s game in slow
     // motion, a still picture): nothing to raise it for.
+    if (seen_ >= changes_.size() &&
+        std::count_if(changes_.begin(), changes_.end(), [](float c) { return c < kExactCopy; }) >= kExactMin) {
+        // Exact copies: no need to guess from how much the last picture moved. After fast motion the scaled
+        // limit reached 10 levels, and a slow picture right after (2-10 levels on a player's card) was
+        // taken for a copy and held one more frame.
+        return kExactLimit;
+    }
     // Before 16 frames are known, the NV12 limit: starting high would take a slow 60 images/s game's
     // pictures for copies, and the changes measured from then on would keep it that way.
     float lo = minLimit_;

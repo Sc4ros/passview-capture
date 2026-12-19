@@ -38,6 +38,12 @@ public:
 
     static constexpr float kMaxLimit = 10.0f;
     static constexpr float kMinLimitRaw = 2.0f;
+    // A source whose copies are exact (a digital console through a card whose encoder, or Windows'
+    // decoder, gives the same output for the same picture): at least kExactMin of the last 16 frames
+    // changed by less than kExactCopy, and then anything above kExactLimit is a new picture.
+    static constexpr float kExactCopy = 0.5f;
+    static constexpr float kExactLimit = 1.0f;
+    static constexpr int kExactMin = 4;
 
 private:
     float minLimit_ = kMaxLimit;
