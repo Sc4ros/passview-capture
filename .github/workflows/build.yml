@@ -6,6 +6,11 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      outils:
+        description: "Also put the developer tools (fgtest, camtest) in the zip, for testers"
+        type: boolean
+        default: false
 
 permissions:
   contents: write # publish releases on tags
@@ -34,7 +39,7 @@ jobs:
           & "$env:VCPKG_ROOT\bootstrap-vcpkg.bat" -disableMetrics
 
       - name: Configure
-        run: cmake --preset win64-vs2026 -DPASSVIEW_BUILD_TOOLS=OFF
+        run: cmake --preset win64-vs2026 -DPASSVIEW_BUILD_TOOLS=${{ inputs.outils && 'ON' || 'OFF' }}
 
       - name: Build
         run: cmake --build --preset release-vs2026
@@ -48,6 +53,8 @@ jobs:
           $dir = "dist\$name"
           New-Item -ItemType Directory -Force $dir | Out-Null
           Copy-Item build\Release\PassView.exe, build\Release\PassViewCamera.dll, README.md, LICENSE, THIRD_PARTY_NOTICES.md $dir
+          # Manual build with the tools (testers): fgtest and camtest, see README > Build.
+          if (Test-Path build\Release\fgtest.exe) { Copy-Item build\Release\fgtest.exe, build\Release\camtest.exe $dir }
           # Licence texts of everything built into PassView.exe (the RIFE model is embedded in it).
           $lic = New-Item -ItemType Directory -Force "$dir\licences"
           Copy-Item third_party\softcam\LICENSE "$lic\softcam.txt"

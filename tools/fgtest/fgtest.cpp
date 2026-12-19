@@ -295,11 +295,17 @@ std::string g_modelDir;
 uint32_t g_pad = 32, g_work = 960;
 std::string g_outName = "generated.ppm"; // pair mode: out=<file name>
 float g_fastShift = 125.0f;              // fastShift=<work px> (FrameGen::Tuning::fastWorkShift; 0 = always half, 1e9 = never)
+// winograd=0|1 fp16math=0|1 coopmat=0|1: ncnn's choices, to compare them on a GPU (default: PassView's).
+pv::RifeEngine::NetOptions g_net;
 
 // Loads RIFE and waits for it (fgtest only: PassView never waits).
 bool StartRife(pv::RifeEngine& rife)
 {
     if (!g_modelDir.empty()) rife.UseModelFiles(g_modelDir, g_pad);
+    rife.UseNetOptions(g_net);
+    if (g_net.winograd >= 0 || g_net.fp16Arithmetic >= 0 || g_net.cooperativeMatrix >= 0)
+        std::printf("reseau : winograd %d, fp16math %d, coopmat %d (-1 = choix de PassView)\n", g_net.winograd,
+            g_net.fp16Arithmetic, g_net.cooperativeMatrix);
     rife.SetMaxWorkWidth(g_work);
     rife.Start("");
     while (rife.GetState() == pv::RifeEngine::State::Loading) Sleep(20);
@@ -612,11 +618,16 @@ int CadenceMain()
 // between two pictures, as in real use, so its clocks are the real ones).
 int g_benchMix = 0; // bench mix=N: every Nth picture at half the work size (as FrameGen in a very fast camera turn)
 int g_benchInvalid = 0; // results with infinities / NaNs (RifeEngine::Result::invalid): noise input gives them
+int g_benchIdleMs = 0;  // bench idle=ms: the GPU rests this long first (its clocks drop, as while generation is idle)
 
 int BenchMain()
 {
     pv::RifeEngine rife;
     if (!StartRife(rife)) return 1;
+    if (g_benchIdleMs > 0) {
+        std::printf("repos de la carte graphique : %d ms\n", g_benchIdleMs);
+        Sleep(static_cast<DWORD>(g_benchIdleMs));
+    }
     uint32_t w = 0, h = 0;
     rife.WorkSize(1920, 1080, w, h);
     auto makeJob = [&](uint32_t jw, uint32_t jh) {
@@ -636,7 +647,7 @@ int BenchMain()
     pv::RifeEngine::Job halfJob = makeJob((w + 1) / 2, (h + 1) / 2);
     halfJob.nextWidth = w;
     halfJob.nextHeight = h;
-    std::vector<double> ms, msHalf, msAfterHalf;
+    std::vector<double> ms, msHalf, msAfterHalf, msFirst; // msFirst: the 30 pictures not counted in ms
     bool lastHalf = false;
     pv::RifeEngine::Job j;
     pv::RifeEngine::Result r;
@@ -652,19 +663,22 @@ int BenchMain()
         if (!rife.Take(i + 1, r, 1000.0)) return 1;
         if (r.invalid) ++g_benchInvalid;
         QueryPerformanceCounter(&b);
-        if (i >= 30) {
-            const double t = double(b.QuadPart - a.QuadPart) * 1000.0 / double(f.QuadPart);
-            (half ? msHalf : lastHalf ? msAfterHalf : ms).push_back(t);
-        }
+        const double t = double(b.QuadPart - a.QuadPart) * 1000.0 / double(f.QuadPart);
+        if (i >= 30) (half ? msHalf : lastHalf ? msAfterHalf : ms).push_back(t);
+        else msFirst.push_back(t);
         lastHalf = half;
         const ULONGLONG spent = GetTickCount64() - t0;
         if (spent < 33) Sleep(static_cast<DWORD>(33 - spent));
     }
+    // The first pictures, one by one: a GPU that rested first (idle=) may take a while to speed up again.
+    std::printf("premieres images :");
+    for (double v : msFirst) std::printf(" %.1f", v);
+    std::printf(" ms\n");
     double sum = 0;
     for (double v : ms) sum += v;
     std::sort(ms.begin(), ms.end());
+    std::printf("resultats avec valeurs invalides : %d\n", g_benchInvalid);
     if (!ms.empty())
-        std::printf("resultats avec valeurs invalides : %d\n", g_benchInvalid);
         std::printf("RIFE %ux%d : moy %.1f ms, mediane %.1f, 95 %% sous %.1f, max %.1f\n", w, int(h), sum / ms.size(),
             ms[ms.size() / 2], ms[ms.size() * 95 / 100], ms.back());
     auto show = [](const char* what, std::vector<double>& v) {
@@ -1423,6 +1437,10 @@ int wmain(int argc, wchar_t** argv)
         else if (a.rfind("out=", 0) == 0) g_outName = a.substr(4);
         else if (a.rfind("fastShift=", 0) == 0) g_fastShift = static_cast<float>(std::atof(a.c_str() + 10));
         else if (a.rfind("mix=", 0) == 0) g_benchMix = std::atoi(a.c_str() + 4);
+        else if (a.rfind("idle=", 0) == 0) g_benchIdleMs = std::atoi(a.c_str() + 5);
+        else if (a.rfind("winograd=", 0) == 0) g_net.winograd = std::atoi(a.c_str() + 9);
+        else if (a.rfind("fp16math=", 0) == 0) g_net.fp16Arithmetic = std::atoi(a.c_str() + 9);
+        else if (a.rfind("coopmat=", 0) == 0) g_net.cooperativeMatrix = std::atoi(a.c_str() + 8);
     }
     if (argc >= 3 && !wcscmp(argv[1], L"pair")) return PairMain(argv[2]);
     if (argc >= 3 && !wcscmp(argv[1], L"cadence")) return CadenceReplay(argv[2]);

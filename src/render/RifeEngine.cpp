@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -54,6 +55,24 @@ size_t CopyFinite(const uint16_t* src, size_t n, std::vector<uint16_t>& dst)
 
 } // namespace
 namespace {
+
+const char* VendorName(uint32_t vendor)
+{
+    switch (vendor) {
+    case 0x10DE: return "NVIDIA";
+    case 0x1002: return "AMD";
+    case 0x8086: return "Intel";
+    default: return "autre";
+    }
+}
+
+// The driver's version as its maker numbers it ("591.44" for NVIDIA, "101.6130" for Intel on Windows).
+std::string DriverVersion(uint32_t vendor, uint32_t v)
+{
+    if (vendor == 0x10DE) return std::format("{}.{:02}", v >> 22, (v >> 14) & 0xFF);
+    if (vendor == 0x8086) return std::format("{}.{}", v >> 14, v & 0x3FFF);
+    return std::format("{}.{}.{}", (v >> 22) & 0x7F, (v >> 12) & 0x3FF, v & 0xFFF);
+}
 
 bool ResourceBytes(int id, const unsigned char*& data, size_t& size)
 {
@@ -229,6 +248,11 @@ void RifeEngine::Run(std::string preferredGpu)
         Fail("impossible d'ouvrir " + gpuName + " en Vulkan");
         return;
     }
+    // What the GPU offers RIFE (testers on another GPU than the developer's find it in the log).
+    log::Info("RIFE: Vulkan sur {} ({}, pilote {}{}) | fp16 : {} | matrices coopératives : {} | sous-groupes de {}",
+        gpuName, VendorName(info.vendor_id()), DriverVersion(info.vendor_id(), info.driver_version()),
+        info.type() == 1 ? ", intégrée" : "", info.support_fp16_storage() ? "oui" : "non",
+        info.support_cooperative_matrix() ? "oui" : "non", info.subgroup_size());
 
     {
         // The model is embedded in PassView.exe (resources IDR_RIFE_PARAM / IDR_RIFE_MODEL).
@@ -275,6 +299,10 @@ void RifeEngine::Run(std::string preferredGpu)
         // Plain convolutions rather than Winograd's: 0.6 ms less per picture at 960x540 on an RX 9060 XT
         // (10.1 against 10.7 ms of GPU work), the same in-betweens within 0.01 dB.
         net.opt.use_winograd_convolution = false;
+        // Tools only (fgtest): other choices, to compare them on a GPU.
+        if (netOptions_.winograd >= 0) net.opt.use_winograd_convolution = netOptions_.winograd != 0;
+        if (netOptions_.fp16Arithmetic >= 0) net.opt.use_fp16_arithmetic = netOptions_.fp16Arithmetic != 0;
+        if (netOptions_.cooperativeMatrix >= 0) net.opt.use_cooperative_matrix = netOptions_.cooperativeMatrix != 0;
         net.set_vulkan_device(vkdev);
         net.register_custom_layer("rife.Warp", RifeWarp_layer_creator);
 

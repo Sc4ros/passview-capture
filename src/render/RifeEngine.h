@@ -76,6 +76,11 @@ public:
     // Tools only, before Start(): loads <dir>\flownet.param and flownet.bin instead of the network
     // embedded in PassView.exe, with the plane padding that model needs (32, 64 or 128).
     void UseModelFiles(const std::string& dir, uint32_t padding);
+    // Tools only, before Start(): ncnn options to compare on a GPU (-1: PassView's own choice).
+    struct NetOptions {
+        int winograd = -1, fp16Arithmetic = -1, cooperativeMatrix = -1;
+    };
+    void UseNetOptions(const NetOptions& options) { netOptions_ = options; }
 
     // Largest width RIFE works at: the picture is shrunk to it (same aspect ratio). FrameGen picks
     // the new size up on its next picture.
@@ -106,6 +111,7 @@ private:
     std::atomic<uint32_t> maxWidth_{960};
     std::atomic<uint32_t> padding_{32};
     std::string modelDir_; // tools only: model files instead of the embedded network
+    NetOptions netOptions_; // tools only
 
     mutable std::mutex mutex_;
     std::condition_variable cv_;
