@@ -74,6 +74,8 @@ AppOptions ParseCommandLine()
         } else if (a == L"--test-jpeg-dir") {
             o.pipeline.testJpegDir = next();
             if (o.pipeline.testPattern.empty()) o.pipeline.testPattern = L"1";
+        } else if (a == L"--dump-jpeg") {
+            o.pipeline.dumpJpegDir = next();
         } else if (a == L"--nettoyage") {
             const std::wstring v = ToLower(next());
             if (v == L"off" || v == L"non") o.jpegCleanup = 1;
@@ -141,6 +143,7 @@ Usage: PassView.exe [options]
                            (--test-mjpeg-noisy : encodeur imparfait), --test-fps 59.93
                            son vrai rythme (60 par défaut)
   --test-jpeg-dir <dossier>  La source de test envoie ces fichiers JPEG (MJPEG d'une carte), en boucle
+  --dump-jpeg <dossier>      Enregistre les 1200 premières images JPEG de la carte (20 s), pour les rejouer
   --camera-install <user|machine> [nom]
                            Installe la caméra virtuelle (user = sans droits admin)
   --camera-uninstall <user|machine>

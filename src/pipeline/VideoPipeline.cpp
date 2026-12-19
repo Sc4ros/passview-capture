@@ -328,7 +328,10 @@ bool VideoPipeline::TryOpen()
     const bool turbo = mode.format == PixelFormat::MJPEG && !config_.decodeMjpegWithMediaFoundation;
     useDecoder_ = turbo;
     raw_.Clear();
-    if (turbo) decoder_.Start(frameReady_);
+    if (turbo) {
+        decoder_.SetDump(config_.dumpJpegDir);
+        decoder_.Start(frameReady_);
+    }
 
     lastFrameQpc_ = time::Now(); // grace period before "no signal"
     const HRESULT hr = capture_->Open(opts, this);

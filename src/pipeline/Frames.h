@@ -44,6 +44,10 @@ struct YuvFrame {
     // Decoded on the GPU instead (see JpegGpu.h): the planes above stay empty, the renderer decodes gpu.
     bool gpuDecode = false;
     JpegGpuJob gpu;
+    // Now and then a GPU frame is also decoded by libjpeg-turbo into plane[] (and its JPEG kept), so that
+    // the renderer checks the GPU's planes against it on real pictures (Renderer::PollGpuCheck).
+    bool verify = false;
+    std::vector<uint8_t> jpeg;
     FrameSignature signature; // made from the JPEG's block means when the renderer wants one, else empty
     uint64_t seq = 0;
     int64_t tArrival = 0;

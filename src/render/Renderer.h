@@ -140,6 +140,20 @@ private:
     CleanPlane clean_[3];
     JpegGpuDecoder jpegGpu_;
     bool jpegGpuFailed_ = false;
+    // A GPU-decoded frame waiting to be compared with libjpeg-turbo's planes (YuvFrame::verify).
+    struct GpuCheck {
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> staging[3];
+        std::vector<uint8_t> cpu[3];
+        int w[3]{}, h[3]{};
+        int planes = 0;
+        std::vector<uint8_t> jpeg;
+        bool pending = false;
+        int waits = 0;
+    };
+    GpuCheck gpuCheck_;
+    int gpuChecksOk_ = 0, gpuCheckFiles_ = 0;
+    void StartGpuCheck(const YuvFrame& f);
+    void PollGpuCheck();
     bool jpegCleanup_ = false;
     bool jpegCleanupUsed_ = false;
 

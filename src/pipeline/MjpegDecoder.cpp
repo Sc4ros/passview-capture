@@ -5,6 +5,7 @@
 #include <turbojpeg.h>
 
 #include <algorithm>
+#include <cstdio>
 
 #include "util/Log.h"
 #include "util/Threading.h"
@@ -111,6 +112,15 @@ bool MjpegDecoder::Decode(void* tjv, JpegStripDecoder& bands, const RawFrame& in
     BYTE* data = nullptr;
     DWORD length = 0;
     if (FAILED(buffer->Lock(&data, nullptr, &length))) return false;
+    if (!dumpDir_.empty() && dumped_ < kDumpFrames) {
+        wchar_t name[32];
+        swprintf_s(name, L"\\f%05d.jpg", dumped_++);
+        if (FILE* f = _wfopen((dumpDir_ + name).c_str(), L"wb")) {
+            std::fwrite(data, 1, length, f);
+            std::fclose(f);
+        }
+        if (dumped_ == kDumpFrames) log::Info("Test: {} images JPEG de la carte enregistrées", kDumpFrames);
+    }
 
     bool ok = false;
     if (tj3DecompressHeader(tj, data, length) == 0) {
@@ -135,9 +145,17 @@ bool MjpegDecoder::Decode(void* tjv, JpegStripDecoder& bands, const RawFrame& in
             const bool parsed = ParseJpegInfo(data, length, info);
             out.gpuDecode = gpuDecode_ && parsed && PrepareJpegGpu(data, length, info, out.gpu);
             out.signature.Clear();
+            out.verify = false;
             if (out.gpuDecode) {
                 ok = true;
                 if (wantSignature_) MakeSignature(bands, out);
+                // The first GPU frame, then one every ~5 s: libjpeg-turbo decodes it too (1-2 ms more for that
+                // frame only), and the renderer compares. A difference falls back to the CPU and keeps the JPEG.
+                constexpr uint64_t kVerifyEvery = 300;
+                if (gpuFrames_++ % kVerifyEvery == 0 && bands.Decode(data, length, info, subsamp, planes, strides) >= 0) {
+                    out.verify = true;
+                    out.jpeg.assign(data, data + length);
+                }
             } else {
                 // A warning (e.g. truncated data while the signal changes) still yields a usable image.
                 ok = bands.Decode(data, length, info, subsamp, planes, strides) >= 0;
@@ -145,6 +163,9 @@ bool MjpegDecoder::Decode(void* tjv, JpegStripDecoder& bands, const RawFrame& in
             gpuUsed_ = out.gpuDecode;
             out.hasQuant = parsed && out.planeCount == info.components;
             for (int p = 0; p < out.planeCount && out.hasQuant; ++p) out.hasQuant = info.QuantOf(p, out.quant[p]);
+            // GPU decoding switched off (setting, or a check found a difference): the bands are logged anew,
+            // and later frames are not taken for damaged ones.
+            if (!gpuDecode_ && bandsLogged_ == 0) bandsLogged_ = -1;
             if (ok && out.gpuDecode && bandsLogged_ < 0) {
                 bandsLogged_ = 0;
                 log::Info("MJPEG {}x{}: décodé sur la carte graphique ({} intervalles de reprise)", w, h,

@@ -211,6 +211,7 @@ PipelineConfig App::MakePipelineConfig() const
     c.testMjpeg = options_.pipeline.testMjpeg;
     c.testMjpegNoisy = options_.pipeline.testMjpegNoisy;
     c.testJpegDir = options_.pipeline.testJpegDir;
+    c.dumpJpegDir = options_.pipeline.dumpJpegDir;
     c.testFps = options_.pipeline.testFps;
     return c;
 }

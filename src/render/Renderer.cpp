@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 
 #include "CSDeblock.h"
 #include "PSBlit.h"
@@ -445,6 +447,7 @@ bool Renderer::SubmitYuv(const YuvFrame& f)
     if (f.width < 2 || f.height < 2 || f.planeCount < 1) return false;
     if (!EnsureFrameTarget(f.width, f.height)) return false;
     ID3D11ShaderResourceView* srvs[3] = {nullptr, neutralChroma_.Get(), neutralChroma_.Get()};
+    PollGpuCheck();
     if (f.gpuDecode) {
         // Decoded here, on the GPU (JpegDecode.hlsl): the CPU only found the restart intervals.
         if (!jpegGpu_.Decode(context_.Get(), f.gpu, f.planeWidth, f.planeHeight)) {
@@ -452,6 +455,7 @@ bool Renderer::SubmitYuv(const YuvFrame& f)
             jpegGpuFailed_ = true;
             return false;
         }
+        if (f.verify && !gpuCheck_.pending) StartGpuCheck(f);
         for (int p = 0; p < f.planeCount; ++p) srvs[p] = jpegGpu_.Plane(p);
         if (signatureEnabled_) {
             if (f.signature.Valid()) signature_ = f.signature;
@@ -502,6 +506,92 @@ bool Renderer::FinishYuv(const YuvFrame& f, ID3D11ShaderResourceView* srvs[3])
     SetColorParams(false, FullRange(true), f.width, f.height);
     Convert(psPlanar_.Get(), srvs, 3);
     return true;
+}
+
+void Renderer::StartGpuCheck(const YuvFrame& f)
+{
+    GpuCheck& c = gpuCheck_;
+    for (int p = 0; p < f.planeCount; ++p) {
+        const auto w = static_cast<uint32_t>(f.planeWidth[p]), h = static_cast<uint32_t>(f.planeHeight[p]);
+        if (f.plane[p].size() < size_t(w) * h || !jpegGpu_.PlaneTexture(p)) return;
+        D3D11_TEXTURE2D_DESC td{};
+        if (c.staging[p]) c.staging[p]->GetDesc(&td);
+        if (!c.staging[p] || td.Width != w || td.Height != h) {
+            c.staging[p].Reset();
+            td = {};
+            td.Width = w;
+            td.Height = h;
+            td.MipLevels = td.ArraySize = 1;
+            td.Format = DXGI_FORMAT_R8_UNORM;
+            td.SampleDesc.Count = 1;
+            td.Usage = D3D11_USAGE_STAGING;
+            td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            if (FAILED(device_->CreateTexture2D(&td, nullptr, &c.staging[p]))) return;
+        }
+        // The GPU plane may be larger (whole blocks): only this plane's size is copied.
+        const D3D11_BOX box{0, 0, 0, w, h, 1};
+        context_->CopySubresourceRegion(c.staging[p].Get(), 0, 0, 0, 0, jpegGpu_.PlaneTexture(p), 0, &box);
+        c.cpu[p] = f.plane[p];
+        c.w[p] = static_cast<int>(w);
+        c.h[p] = static_cast<int>(h);
+    }
+    c.planes = f.planeCount;
+    c.jpeg = f.jpeg;
+    c.pending = true;
+    c.waits = 0;
+}
+
+void Renderer::PollGpuCheck()
+{
+    GpuCheck& c = gpuCheck_;
+    if (!c.pending) return;
+    // Read once the GPU is done with it, never waiting (the next frames come first).
+    D3D11_MAPPED_SUBRESOURCE m[3]{};
+    int mapped = 0;
+    for (; mapped < c.planes; ++mapped) {
+        if (FAILED(context_->Map(c.staging[mapped].Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m[mapped]))) break;
+    }
+    if (mapped < c.planes) {
+        for (int p = 0; p < mapped; ++p) context_->Unmap(c.staging[p].Get(), 0);
+        if (++c.waits > 60) c.pending = false; // never ready: give this one up
+        return;
+    }
+    c.pending = false;
+    uint64_t differ = 0;
+    int firstP = -1, firstX = 0, firstY = 0, worst = 0;
+    for (int p = 0; p < c.planes; ++p) {
+        for (int y = 0; y < c.h[p]; ++y) {
+            const uint8_t* g = static_cast<const uint8_t*>(m[p].pData) + size_t(m[p].RowPitch) * y;
+            const uint8_t* r = c.cpu[p].data() + size_t(c.w[p]) * y;
+            if (std::memcmp(g, r, size_t(c.w[p])) == 0) continue;
+            for (int x = 0; x < c.w[p]; ++x) {
+                if (g[x] == r[x]) continue;
+                if (!differ++) firstP = p, firstX = x, firstY = y;
+                worst = std::max(worst, std::abs(int(g[x]) - int(r[x])));
+            }
+        }
+    }
+    for (int p = 0; p < c.planes; ++p) context_->Unmap(c.staging[p].Get(), 0);
+    if (!differ) {
+        if (++gpuChecksOk_ == 1) log::Info("MJPEG: décodage sur la carte graphique vérifié, identique au processeur");
+        return;
+    }
+    // Not the picture libjpeg-turbo gives: the GPU decode stops for this run (the CPU decodes from the next
+    // frame on), and the JPEG is kept next to the log so that the case can be found again.
+    std::string kept;
+    if (gpuCheckFiles_ < 3 && !c.jpeg.empty()) {
+        std::error_code ec;
+        const auto dir = log::AppDataDir() / L"logs";
+        std::filesystem::create_directories(dir, ec);
+        const auto file = dir / std::format(L"jpeg-gpu-different-{}.jpg", ++gpuCheckFiles_);
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(c.jpeg.data()), static_cast<std::streamsize>(c.jpeg.size()));
+        if (out.good()) kept = " | JPEG gardé : " + Utf8(file.wstring());
+    }
+    log::Warn("MJPEG: le décodage sur la carte graphique diffère du processeur ({} pixel(s), plan {}, le premier en "
+              "{},{}, écart jusqu'à {}) : retour au processeur{}",
+        differ, firstP, firstX, firstY, worst, kept);
+    jpegGpuFailed_ = true;
 }
 
 bool Renderer::CleanPlaneJpeg(ID3D11ShaderResourceView* in, uint32_t w, uint32_t h, const float steps[64], CleanPlane& out)

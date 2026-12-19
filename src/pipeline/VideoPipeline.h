@@ -40,6 +40,7 @@ struct PipelineConfig {
     bool testMjpeg = false, testMjpegNoisy = false;
     double testFps = 60.0; // real rate of the test source (a card's "60" is often 59.93)
     std::wstring testJpegDir; // --test-jpeg-dir: the test source sends these JPEG files (a card's MJPEG)
+    std::wstring dumpJpegDir; // --dump-jpeg: the card's first JPEG frames are written there, to replay them
 };
 
 struct PipelineStatus {

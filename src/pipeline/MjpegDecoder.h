@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <string>
 #include <thread>
 
 #include "pipeline/Frames.h"
@@ -33,6 +34,9 @@ public:
     double LastDecodeMs() const { return lastDecodeMs_.load(); }
     // GPU decoding (the renderer must be able to): frames that allow it leave the CPU as a JpegGpuJob.
     void SetGpuDecode(bool on) { gpuDecode_ = on; }
+    // Tests: the card's first kDumpFrames JPEG frames are written into this folder as they arrive.
+    void SetDump(std::wstring dir) { dumpDir_ = std::move(dir); }
+    static constexpr int kDumpFrames = 1200;
     // GPU-decoded frames then carry a fingerprint (FrameSignature) made from a 1/8 size decode.
     void SetSignatureWanted(bool on) { wantSignature_ = on; }
     bool GpuDecoding() const { return gpuUsed_.load(); } // the last frame was left to the GPU
@@ -54,6 +58,9 @@ private:
     std::atomic<bool> gpuDecode_{false}, wantSignature_{false}, gpuUsed_{false};
     std::vector<uint8_t> means_; // luma block means for the fingerprint
     int bandsLogged_ = -1;     // bands of the first decode of this stream (logged once)
+    std::wstring dumpDir_;
+    int dumped_ = 0;
+    uint64_t gpuFrames_ = 0;   // frames left to the GPU (every kVerifyEvery-th is also decoded here)
     uint64_t oneGoFrames_ = 0; // later frames decoded in one go instead (damaged restart markers)
 };
 
