@@ -20,7 +20,7 @@ find_program(PASSVIEW_FXC fxc HINTS ${_pv_sdk_bin_hints} REQUIRED)
 message(STATUS "PassView: shader compiler ${PASSVIEW_FXC}")
 
 function(passview_compile_shaders)
-    cmake_parse_arguments(ARG "" "SOURCE;OUTPUT_DIR;OUT_HEADERS" "ENTRIES" ${ARGN})
+    cmake_parse_arguments(ARG "" "SOURCE;OUTPUT_DIR;OUT_HEADERS" "ENTRIES;INCLUDES" ${ARGN})
     file(MAKE_DIRECTORY "${ARG_OUTPUT_DIR}")
     set(_headers "")
     foreach(_entry IN LISTS ARG_ENTRIES)
@@ -32,7 +32,7 @@ function(passview_compile_shaders)
             OUTPUT "${_out}"
             COMMAND "${PASSVIEW_FXC}" /nologo /O3 /WX /T ${_profile} /E ${_name}
                     /Vn g_${_name} /Fh "${_out}" "${ARG_SOURCE}"
-            DEPENDS "${ARG_SOURCE}"
+            DEPENDS "${ARG_SOURCE}" ${ARG_INCLUDES}
             COMMENT "fxc ${_name} (${_profile})"
             VERBATIM)
         list(APPEND _headers "${_out}")

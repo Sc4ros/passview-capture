@@ -196,14 +196,16 @@ elle, l'onglet Fluidité l'indique et les images passent telles quelles. Si une 
   trop occupée, PassView passe en Normale une minute, puis réessaie la Haute tout seul.
 - **Fluidité Prédiction** (onglet Fluidité, expérimental) : **sans délai**. Chaque image du jeu
   s'affiche dès qu'elle arrive, et l'image d'après est devinée : PassView pousse l'image un peu plus
-  loin le long du mouvement que l'IA vient de mesurer. Là où ce mouvement tourne, s'inverse ou
-  s'arrête presque, la vraie image reste. C'est un peu plus fluide que sans images générées, mais
-  moins que *Normale* : l'image suivante est devinée, pas calculée entre deux vraies images. Mesuré
-  sur 50 moments d'enregistrements de jeu à 60 images/s (joués à la souris), jamais utilisés pour la
-  régler : 1,4 dB plus proche de la vraie image que l'image figée en moyenne, mais moins bonne
-  3 fois sur 50, quand la caméra s'arrête d'un coup. Délai : ≈ 1 ms de plus que sans images
-  générées, contre ≈ 34 ms en *Normale*. Le journal indique chaque minute quelle part du mouvement a
-  été bien devinée. RIFE y travaille en 640 × 360, pour finir avant l'image suivante.
+  loin le long du mouvement que l'IA vient de mesurer. Le décor est poussé à part de ce qui est
+  devant lui (personnage, arme, voiture) et de l'affichage du jeu, pour que leurs contours restent
+  nets ; au bord de l'écran, là où le décor entre, l'image s'étire un peu au lieu de baver. Quand le
+  mouvement tourne, s'inverse ou s'arrête presque, la vraie image reste. C'est plus fluide que sans
+  images générées, mais moins que *Normale* : l'image suivante est devinée, pas calculée entre deux
+  vraies images. Mesuré sur 20 moments d'enregistrements de jeu à 60 images/s (joués à la souris),
+  jamais utilisés pour la régler : 1,8 dB plus proche de la vraie image que l'image figée en
+  moyenne, moins bonne une fois (de 0,25 dB). Délai : ≈ 1 ms de plus que sans images générées,
+  contre ≈ 34 ms en *Normale*. Le journal indique chaque minute quelle part du mouvement a été bien
+  devinée. RIFE y travaille en 640 × 360, pour finir avant l'image suivante.
 - **Fluidité** (onglet Fluidité) : *Normale* ou *Max*. En Max, chaque image attend une image de plus
   (≈ 50 ms au lieu de 33, le son suit). Quand le jeu envoie une image en retard (elle reste 3 images
   au lieu de 2, environ une fois par seconde dans certains jeux), PassView ne la montre plus deux
@@ -363,13 +365,16 @@ not ready in time is replaced by the real one (never a wait).
   then tries Haute again by itself.
 - **Prédiction** (Fluidité tab, experimental): **no delay**. Each game picture is shown the moment it
   arrives, and the next frame is guessed: PassView pushes the picture a little further along the
-  motion the network just measured. Where that motion turns, reverses or nearly stops, the real
-  picture stays. It is a little smoother than no generated frames, but less than *Normale*: the next
-  picture is guessed, not computed between two real ones. Measured on 50 moments of 60 fps game
-  recordings (played with a mouse), never used to tune it: 1.4 dB closer to the true picture than the
-  frozen one on average, but worse 3 times out of 50, when the camera stops at once. Delay: ≈ 1 ms more
-  than without generated frames, against ≈ 34 ms in *Normale*. The log says every minute how much of
-  the motion was guessed right. RIFE works at 640 × 360 there, to finish before the next frame.
+  motion the network just measured. The scenery is pushed apart from what stands in front of it (a
+  character, a weapon, a car) and from the game's display, so that their outlines stay sharp; at the
+  screen's edge, where new scenery comes in, the picture is drawn out a little rather than smeared.
+  Where the motion turns, reverses or nearly stops, the real picture stays. It is smoother than no
+  generated frames, but less than *Normale*: the next picture is guessed, not computed between two
+  real ones. Measured on 20 moments of 60 fps game recordings (played with a mouse), never used to
+  tune it: 1.8 dB closer to the true picture than the frozen one on average, worse once (by 0.25 dB).
+  Delay: ≈ 1 ms more than without generated frames, against ≈ 34 ms in *Normale*. The log says every
+  minute how much of the motion was guessed right. RIFE works at 640 × 360 there, to finish before
+  the next frame.
 - **Smoothness** (Fluidité tab): *Normale* or *Max*. In Max, each picture waits one more frame (≈ 50 ms
   instead of 33, the sound follows). When the game sends a picture late (it stays 3 frames instead
   of 2, about once a second in some games), PassView no longer shows it twice: RIFE computes two

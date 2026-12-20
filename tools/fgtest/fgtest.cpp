@@ -31,6 +31,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdio>
+#include <format>
 #include <string>
 #include <vector>
 
@@ -43,10 +44,12 @@
 #include "VSFullscreen.h"
 #include "render/Cadence.h"
 #include "render/FrameGen.h"
+#include "render/Predictor.h"
 #include "render/Sharpen.h"
 #include "render/RifeEngine.h"
 #include "render/FrameSignature.h"
 #include "pipeline/JpegStrips.h"
+#include "util/Time.h"
 
 #include <turbojpeg.h>
 #include <chrono>
@@ -237,9 +240,10 @@ struct Gpu {
     ComPtr<ID3D11Texture2D> frame, staging;
     ComPtr<ID3D11ShaderResourceView> frameSrv;
 
-    bool Init()
+    bool Init(bool warp = false) // warp: on the CPU
     {
-        if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &ctx)))
+        if (FAILED(D3D11CreateDevice(nullptr, warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
+                D3D11_SDK_VERSION, &dev, nullptr, &ctx)))
             return false;
         D3D11_TEXTURE2D_DESC td{};
         td.Width = W;
@@ -426,6 +430,164 @@ int PredictMain(int argc, wchar_t** argv)
             std::printf("%s : predicted.ppm ecrit (%dx%d)\n", dir, W, H);
     }
     return failed ? 1 : 0;
+}
+
+// RIFE's motion as written for the predictor mode (see below).
+bool LoadMotion(const std::string& path, std::vector<uint16_t>& planes, pv::SceneLayers::Flow& flow)
+{
+    FILE* f = nullptr;
+    uint32_t d[4]{};
+    if (fopen_s(&f, path.c_str(), "rb") || !f) return false;
+    if (std::fread(d, 4, 4, f) == 4) planes.resize(size_t(d[2]) * d[3] * 4);
+    const bool read = d[0] && !planes.empty() && std::fread(planes.data(), 2, planes.size(), f) == planes.size();
+    std::fclose(f);
+    flow = {planes.data(), d[2], d[3], d[0], d[1], float(W) / float(std::max(1u, d[0])), float(H) / float(std::max(1u, d[1]))};
+    return read;
+}
+
+// fgtest layers <dir>: how long SceneLayers takes on m00.bin, m01.bin... (CPU only).
+int LayersMain(const wchar_t* dirW)
+{
+    char dir[MAX_PATH];
+    WideCharToMultiByte(CP_UTF8, 0, dirW, -1, dir, MAX_PATH, nullptr, nullptr);
+    std::vector<std::vector<uint16_t>> planes(32);
+    std::vector<pv::SceneLayers::Flow> flows(32);
+    size_t n = 0;
+    while (n < planes.size() && LoadMotion(std::format("{}\\m{:02}.bin", dir, n), planes[n], flows[n])) ++n;
+    if (n < 2) return 1;
+    pv::SceneLayers layers;
+    std::vector<double> ms;
+    for (int i = 0; i < 400; ++i) {
+        const int64_t t0 = pv::time::Now();
+        layers.Update(flows[i % n], true, 2);
+        ms.push_back(pv::time::ToMs(pv::time::Now() - t0));
+    }
+    std::sort(ms.begin(), ms.end());
+    std::printf("tri des mouvements : %.2f ms en general, %.2f ms pour les 1 %% les plus lents (%d x %d cases)\n", ms[ms.size() / 2],
+        ms[ms.size() * 99 / 100], layers.Cols(), layers.Rows());
+    return 0;
+}
+
+// layers=1: also what the predictor took for the front (red), for the surroundings of something in front (blue), and how
+// far the scenery moves (green: 100 pixels or more).
+bool g_layers = false;
+void SaveLayers(Gpu& gpu, const pv::Predictor& predictor, const std::string& path)
+{
+    ComPtr<ID3D11Resource> res;
+    predictor.OutlineForTest()->GetResource(&res);
+    D3D11_TEXTURE2D_DESC td{};
+    ComPtr<ID3D11Texture2D> tex, staging;
+    res.As(&tex);
+    tex->GetDesc(&td);
+    td.Usage = D3D11_USAGE_STAGING;
+    td.BindFlags = 0;
+    td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(gpu.dev->CreateTexture2D(&td, nullptr, &staging))) return;
+    gpu.ctx->CopyResource(staging.Get(), tex.Get());
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (FAILED(gpu.ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m))) return;
+    const auto& l = predictor.Layers();
+    std::vector<uint8_t> p(size_t(W) * H * 4, 255);
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            const float* s = &l.Scene()[(size_t(y * l.Rows() / H) * l.Cols() + x * l.Cols() / W) * 4];
+            uint8_t* q = &p[(size_t(y) * W + x) * 4];
+            q[0] = (static_cast<const uint8_t*>(m.pData) + size_t(y) * m.RowPitch)[x];
+            q[1] = uint8_t(std::min(255.0f, std::sqrt(s[0] * s[0] + s[1] * s[1]) * 2.55f));
+            q[2] = uint8_t(255.0f * s[2]);
+        }
+    gpu.ctx->Unmap(staging.Get(), 0);
+    SavePpm(path, p);
+}
+
+// fgtest predictor <dir> [warp=1] [step=<share>]: the prediction's drawing alone, without RIFE, on a run of game pictures:
+// dir\\p00.ppm, p01.ppm... and RIFE's motion from each to the next, m00.bin, m01.bin... (width, height, padded width,
+// padded height as uint32, then the 4 planes in fp16). Writes o01.ppm (after p01), o02.ppm... and compares them with
+// t01.ppm... (the true pictures at that moment) when they are there. warp=1: on the CPU (Windows' software D3D11).
+int PredictorMain(const wchar_t* dirW, bool warp)
+{
+    char dir[MAX_PATH];
+    WideCharToMultiByte(CP_UTF8, 0, dirW, -1, dir, MAX_PATH, nullptr, nullptr);
+    const auto name = [&](char kind, int i, const char* ext) { return std::format("{}\\{}{:02}.{}", dir, kind, i, ext); };
+    std::vector<uint8_t> pic, truth;
+    int w = 0, h = 0;
+    if (!LoadPpm(name('p', 0, "ppm"), pic, w, h)) {
+        std::printf("p00.ppm illisible\n");
+        return 1;
+    }
+    W = w;
+    H = h;
+    Gpu gpu;
+    pv::Predictor predictor;
+    if (!gpu.Init(warp) || !predictor.Init(gpu.dev.Get(), gpu.ctx.Get())) return 1;
+    D3D11_TEXTURE2D_DESC td{};
+    gpu.frame->GetDesc(&td);
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    ComPtr<ID3D11Texture2D> tex[3];
+    ComPtr<ID3D11ShaderResourceView> srv[3];
+    ComPtr<ID3D11UnorderedAccessView> out;
+    for (int i = 0; i < 3; ++i) {
+        if (FAILED(gpu.dev->CreateTexture2D(&td, nullptr, &tex[i]))) return 1;
+        gpu.dev->CreateShaderResourceView(tex[i].Get(), nullptr, &srv[i]);
+    }
+    gpu.dev->CreateUnorderedAccessView(tex[2].Get(), nullptr, &out);
+    ComPtr<ID3D11Query> disjoint, from, mid, to;
+    D3D11_QUERY_DESC qd{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+    gpu.dev->CreateQuery(&qd, &disjoint);
+    qd.Query = D3D11_QUERY_TIMESTAMP;
+    gpu.dev->CreateQuery(&qd, &from);
+    gpu.dev->CreateQuery(&qd, &mid);
+    gpu.dev->CreateQuery(&qd, &to);
+    double sumCpu = 0, sumPair = 0, sumDraw = 0;
+    int n = 0;
+    for (int i = 0; i == 0 || LoadPpm(name('p', i, "ppm"), pic, w, h); ++i) {
+        if (w != W || h != H) return 1;
+        ID3D11Texture2D* b = tex[i & 1].Get();
+        gpu.ctx->UpdateSubresource(b, 0, nullptr, pic.data(), W * 4, 0);
+        predictor.AddPicture(srv[i & 1].Get(), W, H);
+        if (!i) continue;
+        std::vector<uint16_t> planes;
+        pv::SceneLayers::Flow flow;
+        if (!LoadMotion(name('m', i - 1, "bin"), planes, flow)) return 1;
+        gpu.ctx->Begin(disjoint.Get());
+        gpu.ctx->End(from.Get());
+        const int64_t t0 = pv::time::Now();
+        const bool ok = predictor.SetMotion(srv[1 - (i & 1)].Get(), srv[i & 1].Get(), flow, i > 1, 2);
+        const double cpu = pv::time::ToMs(pv::time::Now() - t0);
+        gpu.ctx->End(mid.Get());
+        if (ok) predictor.Draw(srv[1 - (i & 1)].Get(), srv[i & 1].Get(), g_step, out.Get());
+        gpu.ctx->End(to.Get());
+        gpu.ctx->End(disjoint.Get());
+        const auto shown = gpu.Read(srv[2].Get());
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
+        UINT64 t[3]{};
+        while (gpu.ctx->GetData(disjoint.Get(), &dj, sizeof dj, 0) == S_FALSE) Sleep(0);
+        gpu.ctx->GetData(from.Get(), &t[0], 8, 0);
+        gpu.ctx->GetData(mid.Get(), &t[1], 8, 0);
+        gpu.ctx->GetData(to.Get(), &t[2], 8, 0);
+        const double tick = dj.Frequency ? 1000.0 / double(dj.Frequency) : 0;
+        if (!ok) {
+            std::printf("image %d : pas de prediction\n", i);
+            return 1;
+        }
+        SavePpm(name('o', i, "ppm"), shown);
+        if (g_layers) SaveLayers(gpu, predictor, name('c', i, "ppm"));
+        std::printf("image %2d : part %.2f, processeur %.2f ms, carte %.2f + %.2f ms", i, predictor.Layers().Share(), cpu,
+            double(t[1] - t[0]) * tick, double(t[2] - t[1]) * tick);
+        if (LoadPpm(name('t', i, "ppm"), truth, w, h) && w == W && h == H)
+            std::printf(", prediction %.2f dB, image tenue %.2f dB", Psnr(shown, truth), Psnr(pic, truth));
+        std::printf("\n");
+        if (i > 1) {
+            sumCpu += cpu;
+            sumPair += double(t[1] - t[0]) * tick;
+            sumDraw += double(t[2] - t[1]) * tick;
+            ++n;
+        }
+    }
+    const auto& l = predictor.Layers();
+    if (n) std::printf("moyenne : processeur %.2f ms, carte %.2f + %.2f ms, mouvement bien devine %.0f %%\n", sumCpu / n, sumPair / n, sumDraw / n,
+        l.Moved() > 0 ? 100.0 * (1.0 - l.Missed() / l.Moved()) : 0.0);
+    return 0;
 }
 
 // fgtest predictseq <background.jpg>: "Fluidité : Prédiction" on a made-up game, capture frame by capture frame, as
@@ -1660,9 +1822,12 @@ int wmain(int argc, wchar_t** argv)
         else if (a.rfind("out=", 0) == 0) g_outName = a.substr(4);
         else if (a.rfind("fastShift=", 0) == 0) g_fastShift = static_cast<float>(std::atof(a.c_str() + 10));
         else if (a.rfind("mix=", 0) == 0) g_benchMix = std::atoi(a.c_str() + 4);
+        else if (a == "layers=1") g_layers = true;
         else if (a.rfind("step=", 0) == 0) g_step = static_cast<float>(std::atof(a.c_str() + 5));
     }
     if (argc >= 3 && !wcscmp(argv[1], L"predict")) return PredictMain(argc, argv);
+    if (argc >= 3 && !wcscmp(argv[1], L"layers")) return LayersMain(argv[2]);
+    if (argc >= 3 && !wcscmp(argv[1], L"predictor")) return PredictorMain(argv[2], argc >= 4 && !wcscmp(argv[3], L"warp=1"));
     if (argc >= 3 && !wcscmp(argv[1], L"predictseq")) return PredictSeqMain(argv[2], argc < 4 || wcscmp(argv[3], L"paced=0"));
     if (argc >= 3 && !wcscmp(argv[1], L"flows")) return FlowsMain(argv[2], argc >= 4 && !wcsncmp(argv[3], L"t=", 2) ? static_cast<float>(_wtof(argv[3] + 2)) : 1.0f);
     if (argc >= 3 && !wcscmp(argv[1], L"pair")) return PairMain(argv[2]);

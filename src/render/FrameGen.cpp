@@ -1,11 +1,8 @@
 #include "render/FrameGen.h"
 
 #include <immintrin.h>
-#include <intrin.h>
 
 #include <algorithm>
-#include <bit>
-#include <cmath>
 #include <cstring>
 #include <string>
 #include <utility>
@@ -13,12 +10,8 @@
 #include "CSRifeDown.h"
 #include "CSRifeOverlay.h"
 #include "CSRifeWarp.h"
-#include "CSRifePredict.h"
-#include "CSPredictMotionX.h"
-#include "CSPredictMotionY.h"
-#include "CSPredictSureX.h"
-#include "CSPredictSureY.h"
 #include "util/HResult.h"
+#include "util/Half.h"
 #include "util/Time.h"
 
 using Microsoft::WRL::ComPtr;
@@ -29,15 +22,7 @@ namespace {
 // When a frame is ready to be shown: its arrival, or its decoding (MJPEG).
 int64_t DueQpc(const FrameTiming& t) { return std::max(t.tArrival, t.tDecoded); }
 
-// Half-size pictures for RIFE are made by the CPU with F16C (every x64 CPU since 2012-2013).
-bool HasF16c()
-{
-    int r[4]{};
-    __cpuid(r, 1);
-    const bool f16c = (r[2] & (1 << 29)) != 0, avx = (r[2] & (1 << 28)) != 0, osxsave = (r[2] & (1 << 27)) != 0;
-    return f16c && avx && osxsave && (_xgetbv(0) & 6) == 6;
-}
-const bool kF16c = HasF16c();
+const bool kF16c = HasF16c(); // half-size pictures for RIFE are made by the CPU with it
 
 // RIFE's input (3 fp16 planes of sw x sh, the picture in their top-left lw x lh) at half size, into
 // dst (planes of dw x dh, the picture in hw x hh, black around it, as RIFE wants): 2x2 averages.
@@ -80,22 +65,12 @@ struct RifeParams {
     float invLowSize[2];
     float flowScale[2];
     float padSize[2]; // RIFE's planes: work size rounded up to multiples of 32
-    float predict[4]; // "Fluidité : Prédiction" (see Rife.hlsl)
 };
-static_assert(sizeof(RifeParams) == 64);
+static_assert(sizeof(RifeParams) == 48);
 
 // "Fluidité : Prédiction": the newest picture has been on screen this many capture frames (a quarter of a second)
 // without a new one: the game stopped there (a pause, a loading), the picture itself is shown again.
 constexpr int kPredictSettle = 15;
-// The same limits as Rife.hlsl's (kGoesOn, kOffBase, kOffAlong, kOffSide), for ScorePrediction.
-constexpr float kGoesOn = 2.0f, kOffBase = 2.5f, kOffAlong = 0.40f, kOffSide = 0.45f;
-constexpr int kScoreStep = 16; // one point every 16 work-size pixels
-
-float HalfToFloat(uint16_t h) // finite values only (RifeEngine replaces the others); the tiny ones become 0
-{
-    const uint32_t e = (h >> 10) & 0x1F;
-    return e ? std::bit_cast<float>(uint32_t(h & 0x8000) << 16 | (e + 112) << 23 | uint32_t(h & 0x3FF) << 13) : 0.0f;
-}
 
 uint32_t DivUp(uint32_t a, uint32_t b) { return (a + b - 1) / b; }
 
@@ -127,12 +102,7 @@ bool FrameGen::Init(ID3D11Device* device, ID3D11DeviceContext* context)
         return SUCCEEDED(PV_LOG_IF_FAILED(device->CreateComputeShader(code, size, nullptr, &out)));
     };
     if (!cs(g_CSRifeDown, sizeof(g_CSRifeDown), csRifeDown_) || !cs(g_CSRifeOverlay, sizeof(g_CSRifeOverlay), csRifeOverlay_) ||
-        !cs(g_CSRifeWarp, sizeof(g_CSRifeWarp), csRifeWarp_) ||
-        !cs(g_CSRifePredict, sizeof(g_CSRifePredict), csRifePredict_) ||
-        !cs(g_CSPredictMotionX, sizeof(g_CSPredictMotionX), csPredict_[0]) ||
-        !cs(g_CSPredictMotionY, sizeof(g_CSPredictMotionY), csPredict_[1]) ||
-        !cs(g_CSPredictSureX, sizeof(g_CSPredictSureX), csPredict_[2]) ||
-        !cs(g_CSPredictSureY, sizeof(g_CSPredictSureY), csPredict_[3])) {
+        !cs(g_CSRifeWarp, sizeof(g_CSRifeWarp), csRifeWarp_) || !predictor_.Init(device, context)) {
         Release();
         return false;
     }
@@ -164,8 +134,7 @@ void FrameGen::Release()
     csRifeDown_.Reset();
     csRifeOverlay_.Reset();
     csRifeWarp_.Reset();
-    csRifePredict_.Reset();
-    for (auto& c : csPredict_) c.Reset();
+    predictor_.Release();
     rifeParams_.Reset();
     lowTex_.Reset();
     lowStaging_.Reset();
@@ -201,8 +170,8 @@ void FrameGen::Reset()
     DropSmooth();
     overlayA_ = overlayB_ = 0;
     ResetPrediction();
-    flowPrevValid_ = false;
-    motionCount_ = 0;
+    predictor_.Reset();
+    motionKnown_ = false;
 }
 
 void FrameGen::SetSmooth(bool on)
@@ -261,9 +230,9 @@ bool FrameGen::EnsureSize(uint32_t width, uint32_t height)
 
 void FrameGen::Unbind()
 {
-    ID3D11ShaderResourceView* srvs[7]{};
+    ID3D11ShaderResourceView* srvs[6]{};
     ID3D11UnorderedAccessView* uavs[4]{};
-    context_->CSSetShaderResources(0, 7, srvs);
+    context_->CSSetShaderResources(0, 6, srvs);
     context_->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
 }
 
@@ -286,6 +255,7 @@ void FrameGen::StoreFrame(int slot, ID3D11Texture2D* frame, const FrameSignature
         // while the screen is awaited (TryFlush). If the downscale cannot run, no RIFE job starts
         // and the real picture is shown instead of the in-between, as below.
         context_->CopyResource(s.color.Get(), frame);
+        if (predict_) predictor_.AddPicture(s.colorSrv.Get(), width_, height_);
         if (QueueShrink(s)) {
             deferred_ = {slot, nullptr, true, true, -1};
             context_->Flush(); // sent to the GPU now: D3D11 would otherwise keep it until Present
@@ -303,6 +273,7 @@ void FrameGen::CopyPicture(int slot, ID3D11Texture2D* frame, bool shrink)
 {
     Slot& s = slots_[slot];
     context_->CopyResource(s.color.Get(), frame);
+    if (shrink && predict_) predictor_.AddPicture(s.colorSrv.Get(), width_, height_);
     if (shrink) Shrink(s);
 }
 
@@ -358,14 +329,6 @@ bool FrameGen::EnsureRifeSize()
     maskTexHalf_.Reset();
     flowSrvHalf_.Reset();
     maskSrvHalf_.Reset();
-    flowPrevTex_.Reset();
-    flowPrevSrv_.Reset();
-    flowPrevValid_ = false;
-    for (int i = 0; i < 2; ++i) {
-        fieldSrv_[i].Reset();
-        fieldUav_[i].Reset();
-    }
-    motionCount_ = 0;
     lowW_ = lowH_ = 0;
     halfW_ = halfH_ = 0;
     lowForW_ = width_;
@@ -375,15 +338,8 @@ bool FrameGen::EnsureRifeSize()
     const uint32_t pw = rife_->Padded(w), ph = rife_->Padded(h);
     if (!MakeTexture(device_, pw, ph * 3, DXGI_FORMAT_R16_FLOAT, D3D11_BIND_UNORDERED_ACCESS, lowTex_, nullptr, &lowUav_) ||
         !MakeTexture(device_, pw, ph * 4, DXGI_FORMAT_R16_FLOAT, D3D11_BIND_SHADER_RESOURCE, flowTex_, &flowSrv_, nullptr) ||
-        !MakeTexture(device_, pw, ph, DXGI_FORMAT_R16_FLOAT, D3D11_BIND_SHADER_RESOURCE, maskTex_, &maskSrv_, nullptr) ||
-        !MakeTexture(device_, pw, ph * 4, DXGI_FORMAT_R16_FLOAT, D3D11_BIND_SHADER_RESOURCE, flowPrevTex_, &flowPrevSrv_, nullptr))
+        !MakeTexture(device_, pw, ph, DXGI_FORMAT_R16_FLOAT, D3D11_BIND_SHADER_RESOURCE, maskTex_, &maskSrv_, nullptr))
         return false;
-    for (int i = 0; i < 2; ++i) {
-        ComPtr<ID3D11Texture2D> field;
-        if (!MakeTexture(device_, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
-                field, &fieldSrv_[i], &fieldUav_[i]))
-            return false;
-    }
     D3D11_TEXTURE2D_DESC td{};
     lowTex_->GetDesc(&td);
     td.BindFlags = 0;
@@ -407,7 +363,7 @@ bool FrameGen::EnsureRifeSize()
     return true;
 }
 
-void FrameGen::SetRifeParams(uint32_t lw, uint32_t lh, const float* predict)
+void FrameGen::SetRifeParams(uint32_t lw, uint32_t lh)
 {
     if (!lw || !lh) {
         lw = lowW_;
@@ -426,7 +382,6 @@ void FrameGen::SetRifeParams(uint32_t lw, uint32_t lh, const float* predict)
     p.flowScale[1] = p.outSize[1] / p.lowSize[1];
     p.padSize[0] = static_cast<float>(rife_->Padded(lw));
     p.padSize[1] = static_cast<float>(rife_->Padded(lh));
-    if (predict) std::memcpy(p.predict, predict, sizeof p.predict);
     D3D11_MAPPED_SUBRESOURCE m{};
     if (SUCCEEDED(context_->Map(rifeParams_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
         std::memcpy(m.pData, &p, sizeof p);
@@ -488,8 +443,8 @@ FrameGen::Ticket FrameGen::SubmitRife(int a, int b, float t, bool replace)
     job.id = k.id = nextJobId_++;
     job.timestep = t;
     if (slots_[b].timing.tArrival) rifeStartDelay_.Add(time::ToMs(time::Now() - slots_[b].timing.tArrival));
-    // The whole scene sliding very far (a camera turning very fast): half the work size. (Not for the
-    // prediction: it compares each pair's motion with the one before, at the same size.)
+    // The whole scene sliding very far (a camera turning very fast): half the work size. (Not for the prediction,
+    // which works at a small size already and compares each pair's motion with the one before.)
     k.half = !predict_ && halfW_ && rife_->HalfSizeOk() &&
              GlobalShift(slots_[a].signature, slots_[b].signature) * float(lowW_) / float(width_) >= tuning_.fastWorkShift;
     if (k.half) {
@@ -518,12 +473,11 @@ FrameGen::Ticket FrameGen::SubmitRife(int a, int b, float t, bool replace)
     return k;
 }
 
-bool FrameGen::TakeRife(const Slot& a, const Slot& b, Ticket job, double waitMs, int64_t dueQpc, bool newPair)
+bool FrameGen::TakeRife(Ticket job, double waitMs, int64_t dueQpc)
 {
     RifeEngine::Result& r = rifeResult_;
     if (!rife_ || !job.id) return false;
-    const bool half = job.half;
-    const uint32_t lw = half ? halfW_ : lowW_, lh = half ? halfH_ : lowH_;
+    const uint32_t lw = job.half ? halfW_ : lowW_, lh = job.half ? halfH_ : lowH_;
     const uint32_t pw = rife_->Padded(lw), ph = rife_->Padded(lh);
     const int64_t t0 = time::Now();
     const bool taken = rife_->Take(job.id, r, waitMs);
@@ -540,6 +494,15 @@ bool FrameGen::TakeRife(const Slot& a, const Slot& b, Ticket job, double waitMs,
         rifeReady_.Add(ready);
         if (ready > -1.0) ++rifeTight_;
     }
+    return true;
+}
+
+bool FrameGen::FinishRife(const Slot& a, const Slot& b, Ticket job, double waitMs, int64_t dueQpc, bool newPair)
+{
+    if (!TakeRife(job, waitMs, dueQpc)) return false;
+    const RifeEngine::Result& r = rifeResult_;
+    const bool half = job.half;
+    const uint32_t lw = r.width, lh = r.height, pw = rife_->Padded(lw);
     ID3D11ShaderResourceView* flowSrv = (half ? flowSrvHalf_ : flowSrv_).Get();
     ID3D11ShaderResourceView* maskSrv = (half ? maskSrvHalf_ : maskSrv_).Get();
     context_->UpdateSubresource((half ? flowTexHalf_ : flowTex_).Get(), 0, nullptr, r.flow.data(), pw * 2, 0);
@@ -564,14 +527,7 @@ bool FrameGen::TakeRife(const Slot& a, const Slot& b, Ticket job, double waitMs,
         overlayCur_ = next;
     }
 
-    return true;
-}
-
-bool FrameGen::FinishRife(const Slot& a, const Slot& b, Ticket job, double waitMs, int64_t dueQpc, bool newPair)
-{
-    if (!TakeRife(a, b, job, waitMs, dueQpc, newPair)) return false;
-    ID3D11ShaderResourceView* srvs[5] = {a.colorSrv.Get(), b.colorSrv.Get(), (job.half ? flowSrvHalf_ : flowSrv_).Get(),
-        (job.half ? maskSrvHalf_ : maskSrv_).Get(), overlaySrv_[overlayCur_].Get()};
+    srvs[4] = overlaySrv_[overlayCur_].Get();
     context_->CSSetShaderResources(0, 5, srvs);
     ID3D11UnorderedAccessView* out = outUav_.Get();
     context_->CSSetUnorderedAccessViews(0, 1, &out, nullptr);
@@ -785,13 +741,13 @@ FrameGen::Output FrameGen::FinishInBetween(ID3D11ShaderResourceView* frameSrv, c
 //
 // Each new picture goes on screen the moment it arrives (no delay). RIFE then works out the motion from the
 // picture before to it, and the frames after it, until the next picture comes, show it pushed further along that
-// motion (Rife.hlsl): half a game picture further for the copy a 30 images/s game sends, a little more when the
+// motion (Predictor): half a game picture further for the copy a 30 images/s game sends, a little more when the
 // next picture is late. RIFE late, or no motion to go by: the newest picture stays for that frame, as without
 // generated frames.
 
 void FrameGen::ResetPrediction()
 {
-    predictDue_ = predictLate_ = fieldReady_ = false;
+    predictDue_ = predictLate_ = predictReady_ = false;
     predictStep_ = 0;
 }
 
@@ -821,7 +777,12 @@ FrameGen::Output FrameGen::ProcessPredict(ID3D11Texture2D* frame, const FrameSig
     }
 
     // A new picture: shown now, as captured (out), and kept, with its RIFE copy, for its predictions.
-    if (predictDue_) flowPrevValid_ = false; // the motion of the last pair was never taken: none just before this one
+    if (predictDue_) {
+        // No frame was shown after the last one, so its motion was not needed, but this one's is judged by it.
+        const bool known = TakeRife({jobId_, jobHalf_}, 0.0, 0);
+        if (known) predictor_.NoteMotion(RifeFlow(), motionKnown_, pairSpan_);
+        motionKnown_ = known;
+    }
     ResetPrediction();
     const int a = prev_;
     pending_ = -1;
@@ -834,11 +795,11 @@ FrameGen::Output FrameGen::ProcessPredict(ID3D11Texture2D* frame, const FrameSig
     if (generating_ && a >= 0 && !slots_[a].low.empty() && (deferStore_ || !slots_[slot].low.empty())) {
         const uint64_t from = slots_[a].timing.seq;
         pairSpan_ = timing.seq > from ? static_cast<int>(std::min<uint64_t>(timing.seq - from, 100)) : 2;
-        pending_ = a; // A stays until RIFE's motion is taken
+        pending_ = a; // A stays: what B hides is drawn from it
         QueueRife(a, slot);
         predictDue_ = true;
     } else {
-        flowPrevValid_ = false;
+        motionKnown_ = false;
     }
     return out;
 }
@@ -849,14 +810,13 @@ void FrameGen::ShowPrediction(const FrameTiming& timing, double waitMs, Output& 
     const Slot& b = slots_[prev_];
     const int after = timing.seq > b.timing.seq ? static_cast<int>(std::min<uint64_t>(timing.seq - b.timing.seq, 1000)) : 1;
     const float step = PredictStep(after);
-    if (predictDue_ && step > 0.0f) {
+    if (predictDue_ && step > 0.0f && pending_ >= 0) {
         // (A second try, for a late picture, only looks whether RIFE is done by now.)
-        if (pending_ >= 0 && TakeRife(slots_[pending_], b, {jobId_, jobHalf_}, predictLate_ ? 0.0 : waitMs, DueQpc(timing), true)) {
-            MakeField();
-            ++rifeFrames_;
+        if (TakeRife({jobId_, jobHalf_}, predictLate_ ? 0.0 : waitMs, DueQpc(timing))) {
+            predictReady_ = predictor_.SetMotion(slots_[pending_].colorSrv.Get(), b.colorSrv.Get(), RifeFlow(), motionKnown_, pairSpan_);
+            motionKnown_ = true;
             predictDue_ = false;
-            fieldReady_ = true;
-            pending_ = -1;
+            ++rifeFrames_;
         } else if (!predictLate_) {
             predictLate_ = true;
             ++rifeLate_;
@@ -865,9 +825,9 @@ void FrameGen::ShowPrediction(const FrameTiming& timing, double waitMs, Output& 
     }
     out.showsReal = false;
     out.generated = false;
-    if (fieldReady_ && step > 0.0f) {
+    if (predictReady_ && step > 0.0f) {
         if (step != predictStep_) {
-            DrawPrediction(b, step);
+            predictor_.Draw(slots_[pending_].colorSrv.Get(), b.colorSrv.Get(), step, outUav_.Get());
             predictStep_ = step;
             ++generated_;
             out.generated = true;
@@ -879,95 +839,12 @@ void FrameGen::ShowPrediction(const FrameTiming& timing, double waitMs, Output& 
     predictStep_ = 0;
 }
 
-void FrameGen::MakeField()
+// RIFE's answer just taken (TakeRife), as the predictor wants it.
+SceneLayers::Flow FrameGen::RifeFlow() const
 {
-    ScorePrediction();
-    const float params[4] = {flowPrevValid_ ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f}; // no motion before: nothing is pushed
-    SetRifeParams(lowW_, lowH_, params);
-    for (int i = 0; i < 4; ++i) {
-        const int out = i & 1; // 0, 1, 0, 1: the last pass leaves the field in the second texture
-        ID3D11ShaderResourceView* flow = flowSrv_.Get();
-        ID3D11ShaderResourceView* before[2] = {flowPrevSrv_.Get(), i ? fieldSrv_[1 - out].Get() : nullptr};
-        context_->CSSetShaderResources(2, 1, &flow);
-        context_->CSSetShaderResources(5, 2, before);
-        ID3D11UnorderedAccessView* uav = fieldUav_[out].Get();
-        context_->CSSetUnorderedAccessViews(3, 1, &uav, nullptr);
-        context_->CSSetShader(csPredict_[i].Get(), nullptr, 0);
-        context_->Dispatch(DivUp(lowW_, 8), DivUp(lowH_, 8), 1);
-        Unbind();
-    }
-    context_->CSSetShader(nullptr, nullptr, 0);
-    // This pair's motion is the next pair's "motion before"; the next answer goes over the older one.
-    std::swap(flowTex_, flowPrevTex_);
-    std::swap(flowSrv_, flowPrevSrv_);
-    flowPrevValid_ = true;
-}
-
-void FrameGen::DrawPrediction(const Slot& b, float step)
-{
-    const float params[4] = {1.0f, step, 0.0f, 0.0f};
-    SetRifeParams(lowW_, lowH_, params);
-    ID3D11ShaderResourceView* srvs[7] = {nullptr, b.colorSrv.Get(), nullptr, nullptr, overlaySrv_[overlayCur_].Get(), nullptr,
-        fieldSrv_[1].Get()};
-    context_->CSSetShaderResources(0, 7, srvs);
-    ID3D11UnorderedAccessView* out = outUav_.Get();
-    context_->CSSetUnorderedAccessViews(0, 1, &out, nullptr);
-    context_->CSSetShader(csRifePredict_.Get(), nullptr, 0);
-    context_->Dispatch(DivUp(width_, 8), DivUp(height_, 8), 1);
-    Unbind();
-    context_->CSSetShader(nullptr, nullptr, 0);
-}
-
-// How much of the game's motion the predictions really followed, for the log: RIFE's motion from B to C, just
-// in, against what was pushed from B (the motion A -> B, as far as it was judged to go on). A few hundred points,
-// no picture kept.
-void FrameGen::ScorePrediction()
-{
-    const uint32_t pw = rife_->Padded(lowW_), ph = rife_->Padded(lowH_);
-    const int gw = static_cast<int>(lowW_) / kScoreStep, gh = static_cast<int>(lowH_) / kScoreStep;
-    if (gw < 2 || gh < 2 || rifeResult_.flow.size() < size_t(pw) * ph * 4) return;
-    if (!flowPrevValid_) motionCount_ = 0;
-    std::rotate(motion_.begin(), motion_.end() - 1, motion_.end()); // the oldest one's memory is reused
-    motion_[0].resize(size_t(gw) * gh);
-    const float scale = static_cast<float>(width_) / static_cast<float>(lowW_);
-    for (int y = 0; y < gh; ++y)
-        for (int x = 0; x < gw; ++x) {
-            const size_t at = size_t(y * kScoreStep + kScoreStep / 2) * pw + size_t(x * kScoreStep + kScoreStep / 2);
-            const auto plane = [&](size_t p) { return HalfToFloat(rifeResult_.flow[p * pw * ph + at]); };
-            motion_[0][size_t(y) * gw + x] = {(plane(2) - plane(0)) * scale, (plane(3) - plane(1)) * scale};
-        }
-    if (++motionCount_ < 3) return;
-    // A motion field read at a position in points, bilinear, kept inside.
-    const auto read = [&](const std::vector<Motion>& m, float x, float y) {
-        x = std::clamp(x, 0.0f, float(gw - 1) - 1e-3f);
-        y = std::clamp(y, 0.0f, float(gh - 1) - 1e-3f);
-        const int ix = static_cast<int>(x), iy = static_cast<int>(y);
-        const float fx = x - float(ix), fy = y - float(iy);
-        const Motion &p = m[size_t(iy) * gw + ix], &q = m[size_t(iy) * gw + ix + 1], &r = m[size_t(iy + 1) * gw + ix],
-                     &t = m[size_t(iy + 1) * gw + ix + 1];
-        return Motion{(p.x * (1 - fx) + q.x * fx) * (1 - fy) + (r.x * (1 - fx) + t.x * fx) * fy,
-            (p.y * (1 - fx) + q.y * fx) * (1 - fy) + (r.y * (1 - fx) + t.y * fx) * fy};
-    };
-    const float toPoints = 1.0f / (scale * kScoreStep);
-    double total = 0, missed = 0;
-    for (int y = 0; y < gh; ++y)
-        for (int x = 0; x < gw; ++x) {
-            const Motion n = motion_[0][size_t(y) * gw + x];
-            const float px = float(x) - n.x * toPoints, py = float(y) - n.y * toPoints; // where it was one picture before
-            const Motion d = read(motion_[1], px, py);
-            const Motion z = read(motion_[2], px - d.x * toPoints, py - d.y * toPoints);
-            const float len = std::max(std::hypot(d.x, d.y), 1e-3f);
-            const float along = (z.x * d.x + z.y * d.y) / len;
-            const float side = std::hypot(z.x - along * d.x / len, z.y - along * d.y / len);
-            const float a = std::max({along - kGoesOn * len, -along, 0.0f}) / (kOffBase + kOffAlong * len);
-            const float b = side / (kOffBase + kOffSide * len);
-            const float sure = std::exp(-(a * a + b * b));
-            total += std::hypot(n.x, n.y);
-            missed += std::hypot(n.x - sure * d.x, n.y - sure * d.y);
-        }
-    if (total < double(gw) * gh) return; // less than a pixel on average: nothing moves
-    moved_ += total;
-    missed_ += missed;
+    const RifeEngine::Result& r = rifeResult_;
+    return {r.flow.data(), rife_->Padded(r.width), rife_->Padded(r.height), r.width, r.height,
+        static_cast<float>(width_) / static_cast<float>(r.width), static_cast<float>(height_) / static_cast<float>(r.height)};
 }
 
 ID3D11ShaderResourceView* FrameGen::PredictForTest(ID3D11Texture2D* z, ID3D11Texture2D* a, ID3D11Texture2D* b, uint32_t width,
@@ -976,17 +853,17 @@ ID3D11ShaderResourceView* FrameGen::PredictForTest(ID3D11Texture2D* z, ID3D11Tex
     if (!device_ || !rife_ || !rife_->Ready() || !EnsureSize(width, height) || !EnsureRifeSize()) return nullptr;
     const bool was = std::exchange(predict_, true);
     const FrameTiming timing{};
+    predictor_.Reset();
     StoreFrame(0, z, FrameSignature{}, timing, true);
     StoreFrame(1, a, FrameSignature{}, timing, true);
+    const auto motion = [&](int from, int to, bool follows) {
+        return TakeRife(SubmitRife(from, to, 0.5f, true), 10000.0, 0) &&
+               predictor_.SetMotion(slots_[from].colorSrv.Get(), slots_[to].colorSrv.Get(), RifeFlow(), follows, 2);
+    };
+    bool ok = motion(0, 1, false); // the motion before
     StoreFrame(2, b, FrameSignature{}, timing, true);
-    flowPrevValid_ = false;
-    bool ok = TakeRife(slots_[0], slots_[1], SubmitRife(0, 1, 0.5f, true), 10000.0, 0, true); // the motion before
-    if (ok) MakeField();
-    ok = ok && TakeRife(slots_[1], slots_[2], SubmitRife(1, 2, 0.5f, true), 10000.0, 0, true);
-    if (ok) {
-        MakeField();
-        DrawPrediction(slots_[2], step);
-    }
+    ok = ok && motion(1, 2, true);
+    if (ok) predictor_.Draw(slots_[1].colorSrv.Get(), slots_[2].colorSrv.Get(), step, outUav_.Get());
     predict_ = was;
     Reset();
     return ok ? outSrv_.Get() : nullptr;

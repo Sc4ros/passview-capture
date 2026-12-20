@@ -53,9 +53,17 @@ passview_compile_shaders(
 passview_compile_shaders(
     SOURCE   "${CMAKE_CURRENT_SOURCE_DIR}/src/render/Rife.hlsl"
     OUTPUT_DIR "${PASSVIEW_SHADER_DIR}"
+    INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src/render/SampleSharp.hlsli"
     ENTRIES  CSRifeDown:cs_5_0 CSRifeOverlay:cs_5_0 CSRifeWarp:cs_5_0
-             CSPredictMotionX:cs_5_0 CSPredictMotionY:cs_5_0 CSPredictSureX:cs_5_0 CSPredictSureY:cs_5_0 CSRifePredict:cs_5_0
     OUT_HEADERS PASSVIEW_RIFE_SHADER_HEADERS)
+passview_compile_shaders(
+    SOURCE   "${CMAKE_CURRENT_SOURCE_DIR}/src/render/Predict.hlsl"
+    OUTPUT_DIR "${PASSVIEW_SHADER_DIR}"
+    INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src/render/SampleSharp.hlsli"
+    ENTRIES  CSPredictSmall:cs_5_0 CSPredictMotionX:cs_5_0 CSPredictMotionY:cs_5_0 CSPredictOverlay:cs_5_0 CSPredictFront:cs_5_0
+             CSPredictHandOn:cs_5_0 CSPredictMask:cs_5_0 CSPredictOutline:cs_5_0 CSPredictShorten:cs_5_0
+             CSPredictShortenSmooth:cs_5_0 CSPredictDraw:cs_5_0
+    OUT_HEADERS PASSVIEW_PREDICT_SHADER_HEADERS)
 passview_compile_shaders(
     SOURCE   "${CMAKE_CURRENT_SOURCE_DIR}/src/vcam/CameraPack.hlsl"
     OUTPUT_DIR "${PASSVIEW_SHADER_DIR}"
@@ -141,8 +149,14 @@ add_executable(PassView WIN32
     src/render/FrameGen.h
     src/render/FrameSignature.cpp
     src/render/FrameSignature.h
+    src/render/Predict.hlsl
+    src/render/Predictor.cpp
+    src/render/Predictor.h
     src/render/Rife.hlsl
     src/render/RifeModel.rc
+    src/render/SampleSharp.hlsli
+    src/render/SceneLayers.cpp
+    src/render/SceneLayers.h
     src/render/Renderer.cpp
     src/render/Renderer.h
     src/render/Shaders.hlsl
@@ -159,6 +173,8 @@ add_executable(PassView WIN32
     src/ui/Widgets.h
     src/util/HResult.cpp
     src/util/HResult.h
+    src/util/Half.cpp
+    src/util/Half.h
     src/util/Log.cpp
     src/util/Log.h
     src/util/Strings.h
@@ -177,11 +193,12 @@ add_executable(PassView WIN32
     src/app/PassView.manifest
     ${PASSVIEW_SHADER_HEADERS}
     ${PASSVIEW_RIFE_SHADER_HEADERS}
+    ${PASSVIEW_PREDICT_SHADER_HEADERS}
     ${PASSVIEW_CAMERA_SHADER_HEADERS}
     ${PASSVIEW_DEBLOCK_SHADER_HEADERS}
     ${PASSVIEW_JPEG_SHADER_HEADERS})
 
-set_source_files_properties(src/render/Shaders.hlsl src/render/Rife.hlsl src/render/Deblock.hlsl src/render/JpegDecode.hlsl src/vcam/CameraPack.hlsl
+set_source_files_properties(src/render/Shaders.hlsl src/render/Rife.hlsl src/render/Predict.hlsl src/render/Deblock.hlsl src/render/JpegDecode.hlsl src/vcam/CameraPack.hlsl
     PROPERTIES HEADER_FILE_ONLY TRUE)
 
 target_include_directories(PassView PRIVATE src "${PASSVIEW_SHADER_DIR}")
@@ -233,10 +250,11 @@ if(PASSVIEW_BUILD_TOOLS)
     target_link_libraries(camtest PRIVATE softcam_baseclasses)
 
     # Offline check of frame generation (synthetic 30 fps game, PSNR against the true picture).
-    add_executable(fgtest tools/fgtest/fgtest.cpp src/render/Cadence.cpp src/render/FrameGen.cpp src/render/FrameSignature.cpp src/pipeline/DisplayTracker.cpp
-        src/render/RifeModel.rc src/util/HResult.cpp src/util/Log.cpp src/util/Threading.cpp src/pipeline/JpegStrips.cpp
+    add_executable(fgtest tools/fgtest/fgtest.cpp src/render/Cadence.cpp src/render/FrameGen.cpp src/render/FrameSignature.cpp
+        src/render/Predictor.cpp src/render/SceneLayers.cpp src/pipeline/DisplayTracker.cpp
+        src/render/RifeModel.rc src/util/HResult.cpp src/util/Half.cpp src/util/Log.cpp src/util/Threading.cpp src/pipeline/JpegStrips.cpp
         src/pipeline/JpegGpu.cpp src/render/JpegGpuDecoder.cpp
-        ${PASSVIEW_RIFE_SHADER_HEADERS} ${PASSVIEW_SHADER_HEADERS} ${PASSVIEW_DEBLOCK_SHADER_HEADERS} ${PASSVIEW_JPEG_SHADER_HEADERS})
+        ${PASSVIEW_RIFE_SHADER_HEADERS} ${PASSVIEW_PREDICT_SHADER_HEADERS} ${PASSVIEW_SHADER_HEADERS} ${PASSVIEW_DEBLOCK_SHADER_HEADERS} ${PASSVIEW_JPEG_SHADER_HEADERS})
     target_include_directories(fgtest PRIVATE src "${PASSVIEW_SHADER_DIR}")
     target_compile_definitions(fgtest PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
     target_compile_options(fgtest PRIVATE /W4 /permissive- /utf-8 /MP)

@@ -11,6 +11,7 @@
 #include "pipeline/LatencyStats.h"
 #include "render/Cadence.h"
 #include "render/FrameSignature.h"
+#include "render/Predictor.h"
 #include "render/RifeEngine.h"
 
 namespace pv {
@@ -33,7 +34,7 @@ namespace pv {
 //
 // "Fluidité : Prédiction" (SetPredict, experimental): no delay at all. Each new picture is shown the moment
 // it arrives, and the frame after it shows that picture pushed half a step further along the motion that led
-// to it (a guess, see Rife.hlsl): smooth while the motion goes on, wrong for one frame when it stops or turns
+// to it (a guess, see Predictor): smooth while the motion goes on, wrong for one frame when it stops or turns
 // at once. Where the motion looks about to end, the real picture stays.
 //
 //   arrives:  A   A   B   B   C   C
@@ -92,8 +93,8 @@ public:
     uint64_t Generated() const { return generated_; }
     // "Fluidité : Prédiction": the game's motion so far, and how much of it the predictions missed (any unit,
     // only their ratio counts; still scenes are left out).
-    double PredictMoved() const { return moved_; }
-    double PredictMissed() const { return missed_; }
+    double PredictMoved() const { return predictor_.Layers().Moved(); }
+    double PredictMissed() const { return predictor_.Layers().Missed(); }
     // "Fluidité max" (see the class comment). Changing it starts again from the next picture.
     void SetSmooth(bool on);
     bool Smooth() const { return smooth_; }
@@ -199,9 +200,7 @@ private:
         Output out);
     void ShowPrediction(const FrameTiming& timing, double waitMs, Output& out); // a frame after the newest picture
     float PredictStep(int after) const;
-    void MakeField();                                  // from RIFE's motion just taken: what to push along (GPU)
-    void DrawPrediction(const Slot& b, float step);    // into outSrv_
-    void ScorePrediction();
+    SceneLayers::Flow RifeFlow() const;
     void ResetPrediction();
     Output ShowSmooth(const FrameTiming& timing, Output out);  // what goes on screen with this capture frame
     Output HoldSmooth(int p, Output out);                     // nothing new for this frame
@@ -236,10 +235,9 @@ private:
     // with (0 = unknown), to see how early RIFE was done. newPair: the first in-between of these two
     // pictures (the still-overlay sureness grows once per pair).
     bool FinishRife(const Slot& a, const Slot& b, Ticket job, double waitMs, int64_t dueQpc = 0, bool newPair = true);
-    // Its first half: RIFE's answer, awaited and put on the GPU, and the still overlays updated.
-    bool TakeRife(const Slot& a, const Slot& b, Ticket job, double waitMs, int64_t dueQpc, bool newPair);
-    // lw x lh: RIFE's answer size (0: the work size). predict: Rife.hlsl's Predict (null: zeros).
-    void SetRifeParams(uint32_t lw = 0, uint32_t lh = 0, const float* predict = nullptr);
+    // Its first part: RIFE's answer, awaited and checked, in rifeResult_.
+    bool TakeRife(Ticket job, double waitMs, int64_t dueQpc);
+    void SetRifeParams(uint32_t lw = 0, uint32_t lh = 0); // of RIFE's answer (0: the work size)
 
     ID3D11Device* device_ = nullptr;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
@@ -253,18 +251,13 @@ private:
 
     // RIFE
     RifeEngine* rife_ = nullptr;
-    Microsoft::WRL::ComPtr<ID3D11ComputeShader> csRifeDown_, csRifeOverlay_, csRifeWarp_, csRifePredict_, csPredict_[4];
+    Microsoft::WRL::ComPtr<ID3D11ComputeShader> csRifeDown_, csRifeOverlay_, csRifeWarp_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> rifeParams_;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> lowTex_, lowStaging_, flowTex_, maskTex_;
     Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> lowUav_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> flowSrv_, maskSrv_;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> flowTexHalf_, maskTexHalf_; // the same at half the work size
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> flowSrvHalf_, maskSrvHalf_;
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> flowPrevTex_; // the prediction: the previous pair's motion
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> flowPrevSrv_;
-    bool flowPrevValid_ = false;          // ...is there, and belongs to the pair just before
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> fieldSrv_[2]; // ...what to push the newest picture along
-    Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> fieldUav_[2];
     // Still text/HUD detection (Rife.hlsl): per-pixel sureness, read from one, written to the other.
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> overlaySrv_[2];
     Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> overlayUav_[2];
@@ -302,20 +295,15 @@ private:
 
     int prev_ = -1;    // last real picture on screen
     int pending_ = -1; // newest real picture, not shown yet
-    // "Fluidité : Prédiction": prev_ is the newest picture (B), pending_ the one before it (A) until RIFE's
-    // motion between them is taken.
+    // "Fluidité : Prédiction": prev_ is the newest picture (B), pending_ the one before it (A).
     bool predict_ = false;
-    bool predictDue_ = false;  // that motion is still to be taken...
-    bool predictLate_ = false; // ...and was not there in time
-    bool fieldReady_ = false;  // it was: B can be pushed along
-    float predictStep_ = 0;    // how far outSrv_ shows it pushed (0: not drawn)
-    int pairSpan_ = 2;         // capture frames from A to B
-    struct Motion {
-        float x = 0, y = 0;
-    };
-    std::array<std::vector<Motion>, 3> motion_; // ScorePrediction: the last pairs' motion, newest first
-    int motionCount_ = 0;                       // ...how many follow each other
-    double moved_ = 0, missed_ = 0;
+    Predictor predictor_;
+    bool predictDue_ = false;   // RIFE's motion between them is still to be taken...
+    bool predictLate_ = false;  // ...and was not there in time
+    bool predictReady_ = false; // it was: B can be pushed along
+    bool motionKnown_ = false;  // the predictor was given the motion of the pair just before
+    float predictStep_ = 0;     // how far outSrv_ shows it pushed (0: not drawn)
+    int pairSpan_ = 2;          // capture frames from A to B
     // "Fluidité max"
     bool smooth_ = false;
     std::array<Planned, 4> planned_;
