@@ -95,6 +95,7 @@ Settings LoadSettings()
         Read(d, "frameGenerationPrecision", precision);
         s.frameGenHighPrecision = precision == "high";
         Read(d, "frameGenerationSmooth", s.frameGenSmooth);
+        Read(d, "frameGenerationPredict", s.frameGenPredict);
         Read(d, "frameGenerationDouble30", s.frameGenDouble);
         std::string range;
         Read(d, "colorRange", range);
@@ -158,6 +159,7 @@ bool SaveSettings(const Settings& s)
         {"frameGeneration", s.frameGen},
         {"frameGenerationPrecision", s.frameGenHighPrecision ? "high" : "normal"},
         {"frameGenerationSmooth", s.frameGenSmooth},
+        {"frameGenerationPredict", s.frameGenPredict},
         {"frameGenerationDouble30", s.frameGenDouble},
         {"colorRange", RangeName(s.colorRange)},
     };

@@ -46,6 +46,9 @@ struct Settings {
     // "Fluidité" Max: one more capture frame of delay (+3 frames instead of 2, about 50 ms): a game picture
     // that stays 3 frames gets two in-betweens instead of being shown twice (see FrameGen::SetSmooth).
     bool frameGenSmooth = false;
+    // "Fluidité" Prédiction (experimental, wins over frameGenSmooth): no delay; the frame after each new picture
+    // shows it pushed half a step along its motion, where that motion goes on (see FrameGen::SetPredict).
+    bool frameGenPredict = false;
     // "Carte à 30 images/s : 60 à l'écran": a card that sends only 30 images/s gives no copy to replace.
     // PassView then makes one itself, halfway to the next picture, and RIFE's in-between takes its place
     // (App::HalfTickDue). Only with generated frames on, and only for such a card.

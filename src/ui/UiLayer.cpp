@@ -334,8 +334,9 @@ void UiLayer::DrawControlBar(const UiFrameInput& in, UiActions& out, float alpha
         const bool hov = ImGui::IsItemHovered();
         std::string tip;
         if (active)
-            tip = settings_->frameGenSmooth ? "Images générées actives : RIFE calcule une image sur deux (+50 ms, fluidité Max)."
-                                            : "Images générées actives : RIFE calcule une image sur deux (+33 ms).";
+            tip = settings_->frameGenPredict ? "Images générées actives : l'IA prédit une image sur deux, sans délai ajouté."
+                  : settings_->frameGenSmooth   ? "Images générées actives : RIFE calcule une image sur deux (+50 ms, fluidité Max)."
+                                                : "Images générées actives : RIFE calcule une image sur deux (+33 ms).";
         else if (in.rifeState == 3)
             tip = "Images générées impossibles : RIFE ne peut pas tourner sur cette carte graphique. Rien n'est ajouté.";
         else if (in.rifeState != 2)
@@ -696,7 +697,8 @@ void UiLayer::DrawModes(const UiFrameInput& in, UiActions& out, float width)
 {
     const Settings& s = *settings_;
     const int current = CurrentMode(s);
-    const std::string genDelay = s.frameGenSmooth ? "+50 ms" : "+33 ms";
+    const std::string genDelay = s.frameGenPredict ? "Sans délai" : s.frameGenSmooth ? "+50 ms" : "+33 ms";
+    const Cost genCost = s.frameGenPredict ? Cost::Free : Cost::Add;
     struct Mode {
         const char* icon;
         const char* title;
@@ -707,10 +709,12 @@ void UiLayer::DrawModes(const UiFrameInput& in, UiActions& out, float width)
     const Mode modes[3] = {
         {ICON_BOLT, "Réactif", "Délai minimum", Cost::Free,
             "Réactif : chaque image s'affiche dès qu'elle arrive, le moins de délai possible. Pour les jeux rapides en ligne."},
-        {ICON_WIND, "Fluide", genDelay, Cost::Add,
-            "Fluide : les jeux à 30 images/s passent à 60 grâce aux images générées par l'IA. Plus doux, avec un peu "
-            "de délai ; le son suit."},
-        {ICON_TOWER_BROADCAST, "Stream", genDelay + " · OBS", Cost::Add,
+        {ICON_WIND, "Fluide", genDelay, genCost,
+            s.frameGenPredict ? "Fluide, en prédiction : sans délai, l'IA devine l'image suivante. Un peu moins fluide que "
+                                "la fluidité Normale."
+                              : "Fluide : les jeux à 30 images/s passent à 60 grâce aux images générées par l'IA. Plus doux, "
+                                "avec un peu de délai ; le son suit."},
+        {ICON_TOWER_BROADCAST, "Stream", genDelay + " · OBS", genCost,
             "Stream : comme Fluide, et OBS reçoit aussi les images générées par la caméra virtuelle, pour un stream à "
             "60 images/s."},
     };
@@ -765,9 +769,9 @@ void UiLayer::DrawModes(const UiFrameInput& in, UiActions& out, float width)
     }
     ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + ch));
     ImGui::Dummy(ImVec2(width, 0));
+    // (Two lines at most, each of them: the tabs below then stay in place when the mode changes.)
     RowHelp(current >= 0 ? modes[current].text
-                         : "Personnalisé : tes réglages ne correspondent à aucun mode. Choisis-en un pour revenir à un "
-                           "réglage simple, ou règle tout toi-même dans les onglets.",
+                         : "Personnalisé : tu as réglé PassView toi-même. Choisis un mode pour revenir à un réglage simple.",
         width);
 }
 
@@ -1058,7 +1062,8 @@ void UiLayer::DrawSmoothTab(const UiFrameInput& in, UiActions& out, float w)
 {
     Settings& s = *settings_;
     const float inner = w - S(28);
-    const std::string genDelay = s.frameGenSmooth ? "+50 ms" : "+33 ms";
+    const Badge genBadge = s.frameGenPredict ? Badge{"≈ 0 ms", Cost::Free}
+                                             : Badge{s.frameGenSmooth ? "+50 ms" : "+33 ms", Cost::Add};
 
     BeginCard("ÉCRAN");
     if (SwitchRow("##vsync", "Synchroniser avec l'écran (VSync)", {"≈ +8 ms", Cost::Add},
@@ -1069,9 +1074,9 @@ void UiLayer::DrawSmoothTab(const UiFrameInput& in, UiActions& out, float w)
     EndCard(w);
 
     BeginCard("IMAGES GÉNÉRÉES");
-    if (SwitchRow("##framegen", "Images générées (30 → 60 i/s)", {genDelay, Cost::Add},
-            "Pour les jeux à 30 images/s : une IA (RIFE) invente l'image qui manque entre deux images du jeu. Plus "
-            "fluide, avec un peu de délai ; le son suit (touche G).",
+    if (SwitchRow("##framegen", "Images générées (30 → 60 i/s)", genBadge,
+            "Pour les jeux à 30 images/s : une IA (RIFE) ajoute l'image qui manque entre deux images du jeu, pour "
+            "passer à 60. Le délai dépend de la fluidité choisie plus bas ; le son suit (touche G).",
             &s.frameGen, inner))
         out.frameGenToggled = out.settingsChanged = true;
     if (s.frameGen) {
@@ -1081,7 +1086,8 @@ void UiLayer::DrawSmoothTab(const UiFrameInput& in, UiActions& out, float w)
         else if (in.rifeState != 2)
             state = "Chargement de l'IA… Les images passent directement en attendant.";
         else if (in.frameGenActive)
-            state = "Actif : une image sur deux est calculée sur " + in.rifeInfo + ".";
+            state = s.frameGenPredict ? "Actif : une image sur deux est prédite sur " + in.rifeInfo + ", sans délai."
+                                      : "Actif : une image sur deux est calculée sur " + in.rifeInfo + ".";
         else if (in.cardAt30 && !s.frameGenDouble)
             state = "En veille : ta carte n'envoie que 30 images/s. Active « Carte à 30 images/s » plus bas.";
         else
@@ -1090,24 +1096,36 @@ void UiLayer::DrawSmoothTab(const UiFrameInput& in, UiActions& out, float w)
         StateLine(state, in.frameGenActive ? color::Good : color::TextFaint, in.frameGenActive, inner);
 
         RowSeparator(inner);
-        RowTitle("Précision du mouvement", {"0 ms", Cost::Free}, inner);
-        RowHelp("Haute : les mouvements fins sont plus justes, mais la carte graphique travaille environ 30 % de plus.", inner);
-        int precision = s.frameGenHighPrecision ? 1 : 0;
-        if (Segmented("##precision", &precision, {"Normale", "Haute"}, inner)) {
-            s.frameGenHighPrecision = precision == 1;
-            out.precisionChanged = out.settingsChanged = true;
-        }
-        if (in.precisionFallback)
-            StateLine("Carte graphique très occupée : Normale en attendant, la Haute reviendra toute seule.", color::Warn,
-                false, inner);
-
-        RowSeparator(inner);
-        RowTitle("Fluidité", {"Max : +17 ms", Cost::Add}, inner);
-        RowHelp("Max : moins d'à-coups quand le jeu a un raté, au prix d'une image de délai en plus.", inner);
-        int smooth = s.frameGenSmooth ? 1 : 0;
-        if (Segmented("##smooth", &smooth, {"Normale", "Max"}, inner)) {
-            s.frameGenSmooth = smooth == 1;
+        RowTitle("Fluidité", {}, inner);
+        ImGui::Dummy(ImVec2(0, S(1)));
+        int smooth = s.frameGenPredict ? 0 : s.frameGenSmooth ? 2 : 1;
+        if (Segmented("##smooth", &smooth, {"Prédiction", "Normale", "Max"}, inner)) {
+            s.frameGenPredict = smooth == 0;
+            s.frameGenSmooth = smooth == 2;
             out.smoothChanged = out.settingsChanged = true;
+        }
+        // Under the choice, so that it stays under the mouse whatever the length of the text.
+        RowHelp(s.frameGenPredict
+                    ? "Prédiction (expérimental) : sans délai. L'IA devine l'image suivante d'après le mouvement. Un peu plus "
+                      "fluide que sans images générées, moins que Normale ; elle peut se tromper un instant quand la "
+                      "caméra s'arrête d'un coup."
+                : s.frameGenSmooth ? "Max : +50 ms. Le plus fluide, même quand le jeu a un raté."
+                                   : "Normale : +33 ms. Fluide, l'image ajoutée est calculée entre deux vraies images.",
+            inner);
+
+        if (!s.frameGenPredict) { // the prediction always works at its own size
+            RowSeparator(inner);
+            RowTitle("Précision du mouvement", {"0 ms", Cost::Free}, inner);
+            RowHelp("Haute : les mouvements fins sont plus justes, mais la carte graphique travaille environ 30 % de plus.",
+                inner);
+            int precision = s.frameGenHighPrecision ? 1 : 0;
+            if (Segmented("##precision", &precision, {"Normale", "Haute"}, inner)) {
+                s.frameGenHighPrecision = precision == 1;
+                out.precisionChanged = out.settingsChanged = true;
+            }
+            if (in.precisionFallback)
+                StateLine("Carte graphique très occupée : Normale en attendant, la Haute reviendra toute seule.", color::Warn,
+                    false, inner);
         }
 
         if (in.cardAt30) { // only for a card that sends 30 images/s
@@ -1221,7 +1239,9 @@ void UiLayer::DrawObsTab(const UiFrameInput& in, UiActions& out, float w)
 
         RowSeparator(inner);
         ImGui::BeginDisabled(!s.frameGen);
-        const Badge camBadge = s.frameGen ? Badge{s.frameGenSmooth ? "+50 ms" : "+33 ms", Cost::Add} : Badge{};
+        const Badge camBadge = !s.frameGen           ? Badge{}
+                               : s.frameGenPredict ? Badge{"0 ms", Cost::Free}
+                                                   : Badge{s.frameGenSmooth ? "+50 ms" : "+33 ms", Cost::Add};
         if (SwitchRow("##camFrameGen", "Images générées dans la caméra", camBadge,
                 s.frameGen ? "OBS reçoit aussi les images calculées : 60 images/s fluides pour un jeu à 30 images/s."
                            : "Active d'abord « Images générées » dans l'onglet Fluidité.",

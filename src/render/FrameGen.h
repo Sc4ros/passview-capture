@@ -31,6 +31,14 @@ namespace pv {
 // If RIFE is late for one picture, the real picture B is shown instead of A|B (no in-between
 // for that picture, never a wait).
 //
+// "Fluidité : Prédiction" (SetPredict, experimental): no delay at all. Each new picture is shown the moment
+// it arrives, and the frame after it shows that picture pushed half a step further along the motion that led
+// to it (a guess, see Rife.hlsl): smooth while the motion goes on, wrong for one frame when it stops or turns
+// at once. Where the motion looks about to end, the real picture stays.
+//
+//   arrives:  A   A   B   B   C   C
+//   shown:    A  A+½  B  B+½  C  C+½                (no delay)
+//
 // "Fluidité max" (SetSmooth): one more capture frame of delay (+3 frames, about 50 ms). Each frame then
 // shows the game as it was 3 frames earlier, so a game picture that stays 3 frames (the game was late)
 // gets two in-betweens (at 1/3 and 2/3) instead of being shown twice, and RIFE has two frames for a
@@ -82,11 +90,18 @@ public:
     // A 30 images/s game was detected and RIFE is ready: pictures are held back and in-betweens shown.
     bool Active() const { return cadence_.Active() && generating_; }
     uint64_t Generated() const { return generated_; }
+    // "Fluidité : Prédiction": the game's motion so far, and how much of it the predictions missed (any unit,
+    // only their ratio counts; still scenes are left out).
+    double PredictMoved() const { return moved_; }
+    double PredictMissed() const { return missed_; }
     // "Fluidité max" (see the class comment). Changing it starts again from the next picture.
     void SetSmooth(bool on);
     bool Smooth() const { return smooth_; }
-    // Capture frames each picture is held back while Active(): 2, or 3 with "Fluidité max".
-    int DelayFrames() const { return smooth_ ? kSmoothLag : 2; }
+    // "Fluidité : Prédiction" (see the class comment). Changing it starts again from the next picture.
+    void SetPredict(bool on);
+    bool Predict() const { return predict_; }
+    // Capture frames each picture is held back while Active(): 2, 3 with "Fluidité max", 0 with the prediction.
+    int DelayFrames() const { return predict_ ? 0 : smooth_ ? kSmoothLag : 2; }
     // Pictures shown again while generating, because nothing newer was ready for that frame (the game
     // picture lasted longer, or RIFE was late): each one is a small stutter on screen.
     uint64_t Held() const { return held_; }
@@ -139,6 +154,10 @@ public:
     // 1 = b). Null on failure.
     ID3D11ShaderResourceView* InterpolateRifeForTest(ID3D11Texture2D* a, ID3D11Texture2D* b, uint32_t width, uint32_t height,
         const FrameSignature* sigA = nullptr, const FrameSignature* sigB = nullptr, float t = 0.5f);
+    // For the test tool: b pushed on by `step` of the motion a -> b, from the pictures z, a, b of a game (the motion
+    // z -> a tells whether a -> b's goes on). Null on failure.
+    ID3D11ShaderResourceView* PredictForTest(ID3D11Texture2D* z, ID3D11Texture2D* a, ID3D11Texture2D* b, uint32_t width,
+        uint32_t height, float step = 0.5f);
 
 private:
     struct Slot {
@@ -175,6 +194,15 @@ private:
     // "Fluidité max" (see the class comment), from ProcessFrame once the picture is known to be new or a copy.
     Output ProcessSmooth(ID3D11Texture2D* frame, const FrameSignature& signature, const FrameTiming& timing, bool duplicate,
         Output out);
+    // "Fluidité : Prédiction", from ProcessFrame once the picture is known to be new or a copy.
+    Output ProcessPredict(ID3D11Texture2D* frame, const FrameSignature& signature, const FrameTiming& timing, bool duplicate,
+        Output out);
+    void ShowPrediction(const FrameTiming& timing, double waitMs, Output& out); // a frame after the newest picture
+    float PredictStep(int after) const;
+    void MakeField();                                  // from RIFE's motion just taken: what to push along (GPU)
+    void DrawPrediction(const Slot& b, float step);    // into outSrv_
+    void ScorePrediction();
+    void ResetPrediction();
     Output ShowSmooth(const FrameTiming& timing, Output out);  // what goes on screen with this capture frame
     Output HoldSmooth(int p, Output out);                     // nothing new for this frame
     Output FinishSmooth(ID3D11ShaderResourceView* frameSrv, const FrameTiming& timing, double waitMs);
@@ -208,7 +236,10 @@ private:
     // with (0 = unknown), to see how early RIFE was done. newPair: the first in-between of these two
     // pictures (the still-overlay sureness grows once per pair).
     bool FinishRife(const Slot& a, const Slot& b, Ticket job, double waitMs, int64_t dueQpc = 0, bool newPair = true);
-    void SetRifeParams(uint32_t lw = 0, uint32_t lh = 0); // lw x lh: RIFE's answer size (0: the work size)
+    // Its first half: RIFE's answer, awaited and put on the GPU, and the still overlays updated.
+    bool TakeRife(const Slot& a, const Slot& b, Ticket job, double waitMs, int64_t dueQpc, bool newPair);
+    // lw x lh: RIFE's answer size (0: the work size). predict: Rife.hlsl's Predict (null: zeros).
+    void SetRifeParams(uint32_t lw = 0, uint32_t lh = 0, const float* predict = nullptr);
 
     ID3D11Device* device_ = nullptr;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
@@ -222,13 +253,18 @@ private:
 
     // RIFE
     RifeEngine* rife_ = nullptr;
-    Microsoft::WRL::ComPtr<ID3D11ComputeShader> csRifeDown_, csRifeOverlay_, csRifeWarp_;
+    Microsoft::WRL::ComPtr<ID3D11ComputeShader> csRifeDown_, csRifeOverlay_, csRifeWarp_, csRifePredict_, csPredict_[4];
     Microsoft::WRL::ComPtr<ID3D11Buffer> rifeParams_;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> lowTex_, lowStaging_, flowTex_, maskTex_;
     Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> lowUav_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> flowSrv_, maskSrv_;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> flowTexHalf_, maskTexHalf_; // the same at half the work size
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> flowSrvHalf_, maskSrvHalf_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> flowPrevTex_; // the prediction: the previous pair's motion
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> flowPrevSrv_;
+    bool flowPrevValid_ = false;          // ...is there, and belongs to the pair just before
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> fieldSrv_[2]; // ...what to push the newest picture along
+    Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> fieldUav_[2];
     // Still text/HUD detection (Rife.hlsl): per-pixel sureness, read from one, written to the other.
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> overlaySrv_[2];
     Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> overlayUav_[2];
@@ -266,6 +302,20 @@ private:
 
     int prev_ = -1;    // last real picture on screen
     int pending_ = -1; // newest real picture, not shown yet
+    // "Fluidité : Prédiction": prev_ is the newest picture (B), pending_ the one before it (A) until RIFE's
+    // motion between them is taken.
+    bool predict_ = false;
+    bool predictDue_ = false;  // that motion is still to be taken...
+    bool predictLate_ = false; // ...and was not there in time
+    bool fieldReady_ = false;  // it was: B can be pushed along
+    float predictStep_ = 0;    // how far outSrv_ shows it pushed (0: not drawn)
+    int pairSpan_ = 2;         // capture frames from A to B
+    struct Motion {
+        float x = 0, y = 0;
+    };
+    std::array<std::vector<Motion>, 3> motion_; // ScorePrediction: the last pairs' motion, newest first
+    int motionCount_ = 0;                       // ...how many follow each other
+    double moved_ = 0, missed_ = 0;
     // "Fluidité max"
     bool smooth_ = false;
     std::array<Planned, 4> planned_;
@@ -288,6 +338,7 @@ private:
     // Picture ids (Slot::id; each generated picture gets a new one): the captured frame's picture (its own,
     // or the one it is a copy of) and the last picture given.
     uint64_t pictureIds_ = 0, frameId_ = 0, shownId_ = 0;
+    uint64_t drawnId_ = 0; // ...and the picture in outSrv_
     Tuning tuning_;
 };
 

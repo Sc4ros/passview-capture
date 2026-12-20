@@ -99,7 +99,8 @@ AppOptions ParseCommandLine()
             const std::wstring v = ToLower(next());
             if (v == L"normale" || v == L"normal") o.smooth = 1;
             else if (v == L"max") o.smooth = 2;
-            else o.error = "Valeur inconnue pour --fluidite: " + Utf8(v) + " (normale ou max)";
+            else if (v == L"prediction" || v == L"prédiction") o.smooth = 3;
+            else o.error = "Valeur inconnue pour --fluidite: " + Utf8(v) + " (prediction, normale ou max)";
         } else if (a == L"--reglages" || a == L"--réglages") {
             const std::wstring v = ToLower(next());
             static const wchar_t* const tabs[] = {L"image", L"fluidite", L"son", L"obs", L"avance"};
@@ -144,7 +145,7 @@ Usage: PassView.exe [options]
   --stats                  Affiche l'overlay de mesure (F3) dès le démarrage
   --frame-gen <on|off>     Images générées (RIFE, +33 ms) pour cette fois : activées ou non
   --precision <normale|haute>  Précision du mouvement des images générées, pour cette fois
-  --fluidite <normale|max>  Fluidité des images générées (max : +17 ms, moins d'à-coups), pour cette fois
+  --fluidite <prediction|normale|max>  Fluidité des images générées (prediction : sans délai, max : +17 ms), pour cette fois
   --double30 <on|off>      Carte à 30 images/s : 60 à l'écran avec les images générées, pour cette fois
   --reglages <onglet>      Ouvre les réglages sur un onglet : image, fluidite, son, obs ou avance
   --nettoyage <on|off>     Nettoyer la compression (cartes USB 2.0, qui envoient du JPEG), pour cette fois

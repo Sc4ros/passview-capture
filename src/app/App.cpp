@@ -84,7 +84,10 @@ int App::Run(const AppOptions& options)
     if (options.showStats || options.runSeconds > 0) settings_.showStats = true;
     if (options.frameGen) settings_.frameGen = options.frameGen >= 2;
     if (options.precision) settings_.frameGenHighPrecision = options.precision >= 2;
-    if (options.smooth) settings_.frameGenSmooth = options.smooth >= 2;
+    if (options.smooth) {
+        settings_.frameGenSmooth = options.smooth == 2;
+        settings_.frameGenPredict = options.smooth == 3;
+    }
     if (options.double30) settings_.frameGenDouble = options.double30 >= 2;
     if (options.jpegCleanup) settings_.jpegCleanup = options.jpegCleanup >= 2;
     if (options.runSeconds > 0) settings_.firstRunDone = true;
@@ -237,6 +240,7 @@ bool App::InitGraphics()
         log::Warn("Images générées: initialisation GPU impossible, option sans effet");
     frameGen_.SetDeferredStore(true); // AfterPresent() below, right after every Present
     frameGen_.SetSmooth(settings_.frameGenSmooth);
+    frameGen_.SetPredict(settings_.frameGenPredict);
     renderer_.SetSignatureEnabled(settings_.frameGen || settings_.vsync);
     UpdateRife();
     if (!camera_.InitGpu(renderer_.Device(), renderer_.Context()))
@@ -337,9 +341,10 @@ bool App::OnKey(WPARAM key)
     case 'G':
         if (ctrl) return false;
         SetFrameGen(!settings_.frameGen);
-        ui_.ShowToast(settings_.frameGen ? (settings_.frameGenSmooth ? "Images générées activées (+50 ms si le jeu est à 30 i/s)"
-                                                                     : "Images générées activées (+33 ms si le jeu est à 30 i/s)")
-                                         : "Images générées désactivées",
+        ui_.ShowToast(!settings_.frameGen            ? "Images générées désactivées"
+                      : settings_.frameGenPredict ? "Images générées activées (prédiction : sans délai)"
+                      : settings_.frameGenSmooth  ? "Images générées activées (+50 ms si le jeu est à 30 i/s)"
+                                                  : "Images générées activées (+33 ms si le jeu est à 30 i/s)",
             ICON_FILM);
         MarkSettingsDirty();
         return true;
@@ -503,9 +508,13 @@ void App::ApplyUiActions(const ui::UiActions& a)
     }
     if (a.smoothChanged) {
         frameGen_.SetSmooth(settings_.frameGenSmooth);
+        frameGen_.SetPredict(settings_.frameGenPredict);
         displaySrv_.Reset();
         stats_.Reset(); // the latency changes: start the measurement again
-        log::Info("Images générées: fluidité {}", settings_.frameGenSmooth ? "max (+1 image de délai)" : "normale");
+        log::Info("Images générées: fluidité {}", settings_.frameGenPredict ? "prédiction (sans délai, expérimental)"
+                                                 : settings_.frameGenSmooth  ? "max (+1 image de délai)"
+                                                                             : "normale");
+        ApplyPrecision(); // the prediction has RIFE work at its own size
     }
     if (a.doubleChanged)
         log::Info("Images générées: carte à 30 images/s : 60 à l'écran {}", settings_.frameGenDouble ? "activé" : "désactivé");
@@ -566,6 +575,10 @@ void App::UpdateRife()
 namespace {
 constexpr uint32_t kNormalWidth = 960;  // RIFE's work width: 960x540 for a 1080p picture
 constexpr uint32_t kHighWidth = 1088;   // 1088x612: ~1.3x the pixels; 1280 measured too slow (21 ms)
+// "Fluidité : Prédiction": RIFE must be done before the next capture frame (~17 ms after the picture arrived,
+// about 5 of which go to getting the picture to it). 640x360: 6.7 ms on an RX 9060 XT (960x540: 10.8 ms,
+// 95 % under 15.8), and the same predictions within 0.1 dB.
+constexpr uint32_t kPredictWidth = 640;
 constexpr uint64_t kWatchSkip = 30;     // pairs ignored after a change (the first runs at a new size are slower)
 constexpr uint64_t kWatchPairs = 150;   // watch window: 5 s of a 30 images/s game
 constexpr uint64_t kWatchMaxLate = 8;   // more late in-betweens than this in a window (> 5 %): back to Normale...
@@ -576,6 +589,11 @@ constexpr int kGoodWindows = 4;            // this many good windows in a row (2
 
 void App::ApplyPrecision()
 {
+    if (settings_.frameGenPredict) {
+        rife_.SetMaxWorkWidth(kPredictWidth);
+        log::Info("Images générées: prédiction, RIFE travaille en {} de large", kPredictWidth);
+        return;
+    }
     const bool high = settings_.frameGenHighPrecision && !precisionFallback_;
     rife_.SetMaxWorkWidth(high ? kHighWidth : kNormalWidth);
     precisionFrom_ = frameGen_.RifeFrames() + frameGen_.RifeLate() + kWatchSkip;
@@ -586,7 +604,7 @@ void App::ApplyPrecision()
 
 void App::WatchPrecision()
 {
-    if (!settings_.frameGenHighPrecision) return;
+    if (!settings_.frameGenHighPrecision || settings_.frameGenPredict) return;
     if (precisionFallback_) {
         // Something else was using the GPU (a recording starting, another program): it may be over.
         if (time::Now() < precisionRetryQpc_) return;
@@ -624,7 +642,7 @@ void App::LogMinute(const PipelineStatus& status)
     const int64_t now = time::Now();
     const MinuteLog m{now, pipeline_.CapturedFrames(), pipeline_.DroppedFrames(), frameGen_.Generated(), frameGen_.RifeFrames(),
         frameGen_.RifeLate(), frameGen_.Starts(), catchUps_, catchUpsHidden_, fgFrames_, fgActiveFrames_, display_.ScreenCount(),
-        frameGen_.FastPairs(), frameGen_.Held(), display_.ScreenSumMs()};
+        frameGen_.FastPairs(), frameGen_.Held(), display_.ScreenSumMs(), frameGen_.PredictMoved(), frameGen_.PredictMissed()};
     const MinuteLog& o = minuteLog_;
     // A new start: no video, first call, or a counter started again from zero (statistics reset).
     if (status.state != PipelineState::Streaming || !o.qpc || m.captured < o.captured || m.dropped < o.dropped ||
@@ -649,8 +667,11 @@ void App::LogMinute(const PipelineStatus& status)
                             "{} image(s) restée(s) une fois de plus à l'écran (à-coups), RIFE {:.1f} ms par image en {}{}",
             100.0 * double(m.fgActive - o.fgActive) / double(m.fgFrames - o.fgFrames), m.starts - o.starts, m.generated - o.generated,
             late, pairs ? 100.0 * double(late) / double(pairs) : 0.0, m.held - o.held, rife_.AverageMs(),
-            settings_.frameGenHighPrecision && !precisionFallback_ ? "Haute" : "Normale",
-            settings_.frameGenSmooth ? ", fluidité max" : "");
+            settings_.frameGenPredict ? "prédiction" : settings_.frameGenHighPrecision && !precisionFallback_ ? "Haute" : "Normale",
+            settings_.frameGenSmooth && !settings_.frameGenPredict ? ", fluidité max" : "");
+        if (settings_.frameGenPredict && m.moved > o.moved)
+            line += std::format(", {:.0f} % du mouvement du jeu bien deviné",
+                100.0 * std::max(0.0, 1.0 - (m.missed - o.missed) / (m.moved - o.moved)));
         if (doubling_) line += ", carte à 30 images/s doublée";
         if (m.fast > o.fast) line += std::format(", dont {} en caméra très rapide (RIFE en demi-taille)", m.fast - o.fast);
     }
@@ -968,7 +989,7 @@ void App::Tick(bool force)
     if (settings_.vsync && newFrame && submitted && slotQpc) {
         const double fps = status.mode.Fps();
         NoteVsyncWait(time::ToMs(slotQpc - frameReady), (fps > 1.0 ? 1000.0 / fps : 1000.0 / 60.0) / (doubling ? 2.0 : 1.0),
-            settings_.frameGen && frameGen_.Active());
+            settings_.frameGen && frameGen_.Active() && !settings_.frameGenPredict); // the prediction keeps no picture ahead
     }
 
     ImGui_ImplDX11_NewFrame();
@@ -1142,8 +1163,12 @@ void App::LogSummary()
         log::Info("Images générées    : {} | dont RIFE: {} | RIFE en retard: {} | RIFE: {:.1f} ms par image | précision {} | "
                   "fluidité {} | {} image(s) restée(s) une fois de plus à l'écran (à-coups)",
             frameGen_.Generated(), frameGen_.RifeFrames(), frameGen_.RifeLate(), rife_.AverageMs(),
-            !settings_.frameGenHighPrecision ? "normale" : precisionFallback_ ? "haute -> normale" : "haute",
-            settings_.frameGenSmooth ? "max" : "normale", frameGen_.Held());
+            settings_.frameGenPredict ? "640 (prédiction)" : !settings_.frameGenHighPrecision ? "normale"
+            : precisionFallback_ ? "haute -> normale" : "haute",
+            settings_.frameGenPredict ? "prédiction" : settings_.frameGenSmooth ? "max" : "normale", frameGen_.Held());
+    if (settings_.frameGen && settings_.frameGenPredict && frameGen_.PredictMoved() > 0)
+        log::Info("Prédiction         : {:.0f} % du mouvement du jeu bien deviné",
+            100.0 * std::max(0.0, 1.0 - frameGen_.PredictMissed() / frameGen_.PredictMoved()));
     if (settings_.frameGen) {
         log::Info("RIFE démarré après : {}  (arrivée de la nouvelle image -> RIFE l'a)", fmt(frameGen_.RifeStartDelay()));
         log::Info("Attente de RIFE    : {}", fmt(frameGen_.RifeWaited()));
