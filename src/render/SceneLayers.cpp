@@ -363,7 +363,7 @@ void SceneLayers::Update(const Flow& flow, bool follows, int frames)
 
     // How much of each cell's motion goes on, judged from where its content was in the pair before.
     sure_.assign(count, 0.0f);
-    double sum = 0, all = 0;
+    double sum = 0, all = 0, now = 0, then = 0;
     if (known) {
         for (int y = 0; y < rows_; ++y)
             for (int x = 0; x < cols_; ++x) {
@@ -380,9 +380,15 @@ void SceneLayers::Update(const Flow& flow, bool follows, int frames)
                 const double n = double(Len(d.x, d.y)) * (1.0 - near_[i]) + 1e-6;
                 sum += sure_[i] * n;
                 all += n;
+                now += sure_[i] * n * len;
+                then += sure_[i] * n * std::max(along, 0.0f);
             }
     }
     share_ = all > 0 ? Sure(static_cast<float>(sum / all)) : 0.0f;
+    // Slowing down: a camera turned with a stick seldom stops at once, it slows down first, and keeps slowing down. Pushed as
+    // far as it just went, the frame would overshoot, and the next picture would come back (a jolt). It goes on as much slower
+    // as it just got (speeding up is not pushed further: the stick may already be let go).
+    if (then > 0.0) share_ *= std::clamp(static_cast<float>(now / then), 0.0f, 1.0f);
     if (all > double(kLongest) * cols_ * cellX_ * double(count)) share_ = 0.0f;
 
     // The front's motion, from where it is purest.
