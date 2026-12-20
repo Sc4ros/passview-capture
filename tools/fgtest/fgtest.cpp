@@ -726,7 +726,7 @@ void DumpTexture(Gpu& gpu, ID3D11ShaderResourceView* srv, FILE* f)
     if (FAILED(gpu.dev->CreateTexture2D(&td, nullptr, &staging))) return;
     gpu.ctx->CopyResource(staging.Get(), tex.Get());
     if (FAILED(gpu.ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m))) return;
-    const int size = td.Format == DXGI_FORMAT_R8_UNORM ? 1 : td.Format == DXGI_FORMAT_R16G16_FLOAT ? 4 : 8;
+    const int size = td.Format == DXGI_FORMAT_R8_UNORM ? 1 : td.Format == DXGI_FORMAT_R16_FLOAT ? 2 : td.Format == DXGI_FORMAT_R16G16_FLOAT ? 4 : 8;
     const int head[3] = {int(td.Width), int(td.Height), size};
     std::fwrite(head, 4, 3, f);
     for (UINT y = 0; y < td.Height; ++y) std::fwrite(static_cast<const uint8_t*>(m.pData) + size_t(y) * m.RowPitch, size, td.Width, f);
@@ -782,6 +782,7 @@ int PlayCardMain(const std::string& dir, const std::string& out)
             std::fwrite(l.Scene().data(), 4, l.Scene().size(), motion);
             std::fwrite(l.Front().data(), 4, l.Front().size(), motion);
             DumpTexture(gpu, fg.PredictorForTest().DisplayForTest(), display);
+            DumpTexture(gpu, fg.PredictorForTest().CutForTest(), display);
             if (g_layers) { // layers=1: what stays in place to the pixel, as a picture of its own
                 FILE* x = nullptr;
                 if (!fopen_s(&x, std::format("{}\\x{:05}.bin", out, i).c_str(), "wb")) {
