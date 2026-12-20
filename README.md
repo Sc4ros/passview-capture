@@ -42,7 +42,8 @@ Fonctionne avec n'importe quelle console (Xbox, PlayStation, Switch…) et n'imp
 - **Son** de la carte avec volume et coupure (touche M), file audio limitée à 40 ms pour rester synchro.
 - **Ça repart tout seul** : carte débranchée/rebranchée, sortie de veille, changement de résolution,
   console éteinte/rallumée.
-- Interface sobre qui **disparaît** quand tu joues (la souris immobile cache tout).
+- Interface sobre qui **disparaît** quand tu joues (la souris immobile cache tout), avec trois
+  **modes** en un clic (Réactif, Fluide, Stream) et le délai de chaque option affiché.
 - **L'écran reste allumé** tant que l'image de la console est affichée, même sans toucher au PC.
 - **Images générées (option)** : un jeu à 30 images/s s'affiche à 60 images/s ; PassView calcule
   l'image intermédiaire sur la carte graphique avec le réseau de neurones RIFE. Désactivé par défaut
@@ -112,19 +113,29 @@ La caméra virtuelle ne transporte que l'image. Pour le son dans OBS :
 ### Réglages
 
 <p align="center">
-<img src="docs/images/settings-video.png" width="49%" alt="Réglages vidéo">
-<img src="docs/images/settings-audio.png" width="49%" alt="Réglages audio">
+<img src="docs/images/settings-image.png" width="49%" alt="Réglages, onglet Image">
+<img src="docs/images/settings-fluidite.png" width="49%" alt="Réglages, onglet Fluidité">
 </p>
 
-- **Carte de capture / Résolution** : « Automatique » choisit la carte la plus adaptée et son meilleur
-  mode (1080p60 non compressé de préférence).
-- **Netteté** (Affichage, désactivée par défaut) : rend l'image plus nette à l'écran avec AMD
+En haut des réglages, trois **modes** règlent tout en un clic :
+
+- **Réactif** : sans images générées, le moins de délai possible (pour les jeux rapides en ligne).
+- **Fluide** : images générées (30 → 60 i/s) et écran synchronisé (VSync), ≈ 33 ms de délai en plus.
+- **Stream** : comme Fluide, et OBS reçoit aussi les images générées par la caméra virtuelle.
+
+En dessous, cinq onglets : **Image**, **Fluidité**, **Son**, **OBS** et **Avancé**. Chaque option qui
+change le délai l'indique dans une petite étiquette (orange : délai en plus, vert : aucun), et les
+options qui ne servent pas à ta carte ne sont pas affichées. La barre du bas montre le délai mesuré
+(clic : le détail, comme F3).
+
+- **Carte de capture / Résolution** (Image) : « Automatique » choisit la carte la plus adaptée et son
+  meilleur mode (1080p60 non compressé de préférence).
+- **Netteté** (Image, désactivée par défaut) : rend l'image plus nette à l'écran avec AMD
   FidelityFX CAS, images générées comprises. Les bords et les petits détails ressortent, les zones
   unies restent propres. ≈ 0,1 ms de calcul, aucune latence en plus ; 50 % est un bon départ. La
   caméra virtuelle reçoit l'image d'origine.
-- **Nettoyer la compression** (Affichage, expérimental, désactivé par défaut depuis la 1.3.11 : avec
-  une vraie carte USB 2.0, il a fait perdre des images et un PC s'est figé peu après, cause encore
-  cherchée) : les cartes USB 2.0 ne peuvent pas
+- **Nettoyer la compression** (Image, activé par défaut, affiché seulement pour les cartes qui
+  envoient du JPEG) : les cartes USB 2.0 ne peuvent pas
   envoyer l'image brute en 1080p60, alors elles la compressent en JPEG, comme une photo : petits
   carrés, contours qui bavent. PassView prend alors ce JPEG lui-même (au lieu de la version que Windows
   en décode), le décompresse sur la carte graphique et en efface les défauts (≈ 1 ms), sans jamais
@@ -136,12 +147,15 @@ La caméra virtuelle ne transporte que l'image. Pour le son dans OBS :
   décompressé par la carte graphique, au lieu du processeur. L'image est la même, à l'octet près, mais
   elle est prête environ 1 ms plus tôt (0,6 ms avec la VSync). Les images abîmées repassent toutes
   seules par le processeur.
-- **Plage de couleurs** : si les noirs paraissent gris ou les ombres bouchées, essaie Limitée/Complète.
-- **Audio** : entrée « Automatique » = l'entrée audio qui appartient physiquement à ta carte ;
+- **Plage de couleurs** (Image) : si les noirs paraissent gris ou les couleurs trop fortes, essaie
+  Limitée/Complète.
+- **Synchroniser avec l'écran (VSync)** (Fluidité, ou touche V) : évite les lignes coupées
+  (déchirures) ; chaque image attend le rafraîchissement de l'écran, 8 ms en moyenne.
+- **Son** : entrée « Automatique » = l'entrée audio qui appartient physiquement à ta carte ;
   sortie « par défaut » suit Windows quand tu changes de casque.
-- **Caméra virtuelle** : pause, renommage, désinstallation, installation pour tous les comptes
+- **OBS** (caméra virtuelle) : pause, renommage, désinstallation, installation pour tous les comptes
   (administrateur ; seulement si une application ne voit pas la caméra).
-- **Images générées (30 → 60 i/s)** dans Affichage, ou touche G : voir ci-dessous.
+- **Images générées (30 → 60 i/s)** dans Fluidité, ou touche G : voir ci-dessous.
 - **Nouvelles versions** (Avancé) : au démarrage, PassView demande à GitHub si une version plus
   récente existe (rien d'autre n'est envoyé). Si oui, un point apparaît sur la roue des réglages et
   un bouton ouvre la page de téléchargement. Désactivable.
@@ -157,7 +171,7 @@ L'image du milieu est calculée par le réseau de neurones [RIFE](https://github
 (960 × 540), puis PassView construit l'image du milieu en pleine résolution, avec un filtre net
 (Catmull-Rom) partout où le mouvement estimé est sûr. Il faut une carte
 graphique compatible Vulkan (les cartes AMD, NVIDIA et Intel de ces dernières années le sont) : sans
-elle, Affichage l'indique et les images passent telles quelles. Si une image calculée n'est pas prête
+elle, l'onglet Fluidité l'indique et les images passent telles quelles. Si une image calculée n'est pas prête
 à temps, l'image réelle est montrée à la place (jamais d'attente).
 
 - **Coût : ≈ 33 ms de latence en plus** (deux images à 60 Hz), parce qu'il faut avoir reçu l'image
@@ -176,11 +190,11 @@ elle, Affichage l'indique et les images passent telles quelles. Si une image cal
 - **Les textes et le HUD restent nets** : les éléments fixes dessinés par-dessus le jeu (score,
   munitions, sous-titres, noms) sont repérés au bout de 2-3 images et ne bougent plus avec le décor
   qui défile derrière.
-- **Précision du mouvement** (Affichage) : *Normale* (960 × 540) ou *Haute* (1088 × 612). En Haute,
+- **Précision du mouvement** (Fluidité) : *Normale* (960 × 540) ou *Haute* (1088 × 612). En Haute,
   les petits objets et les mouvements fins sont plus justes, sans latence en plus, mais la carte
   graphique travaille ≈ 20 % de plus (≈ 15 ms au lieu de 13 sur une RX 9060 XT). Si elle est
   trop occupée, PassView passe en Normale une minute, puis réessaie la Haute tout seul.
-- **Fluidité** (Affichage) : *Normale* ou *Max*. En Max, chaque image attend une image de plus
+- **Fluidité** (onglet Fluidité) : *Normale* ou *Max*. En Max, chaque image attend une image de plus
   (≈ 50 ms au lieu de 33, le son suit). Quand le jeu envoie une image en retard (elle reste 3 images
   au lieu de 2, environ une fois par seconde dans certains jeux), PassView ne la montre plus deux
   fois : RIFE calcule deux images, au tiers et aux deux tiers. RIFE a aussi deux images de temps au
@@ -194,8 +208,8 @@ elle, Affichage l'indique et les images passent telles quelles. Si une image cal
 - Limites : autour des objets très rapides ou qui en cachent d'autres, de petits halos peuvent
   apparaître, et les textures fines qui défilent vite sont un peu plus floues.
 - **Caméra virtuelle (OBS)** : par défaut elle reçoit les vraies images, sans calcul ni retard. Pour
-  streamer ou enregistrer en 60 images/s fluides, active aussi **Réglages › Caméra › « Images
-  générées dans la caméra »** : OBS reçoit alors exactement ce que tu vois (33 ms de retard sur le
+  streamer ou enregistrer en 60 images/s fluides, choisis le mode **Stream**, ou active
+  **Réglages › OBS › « Images générées dans la caméra »** : OBS reçoit alors exactement ce que tu vois (33 ms de retard sur le
   flux, sans importance pour un stream).
 - L'overlay F3 indique si la génération est active, combien d'images ont été calculées et le temps
   de calcul de RIFE.
@@ -207,10 +221,10 @@ elle, Affichage l'indique et les images passent telles quelles. Si une image cal
 | « Aucune carte de capture détectée » | Rebranche la carte, de préférence sur un port USB 3 à l'arrière du PC. Évite les hubs. |
 | « Pas de signal » | Allume la console. Vérifie le câble HDMI. **Désactive le HDCP** dans les paramètres de la console (Xbox : Paramètres → Général → Options TV et affichage → Fidélité vidéo et overscan → *Autoriser HDCP* décoché ; PS5 : Paramètres → Système → HDMI → *Activer HDCP* désactivé). |
 | « Carte utilisée par une autre application » | Ferme OBS/Discord/l'appli Caméra s'ils ouvrent la carte directement. Dans OBS, utilise `PassView Camera`, pas la carte. |
-| Pas de `PassView Camera` dans OBS | Réglages → Caméra virtuelle → *Installer*. Redémarre OBS. Si l'application tourne sous un autre compte ou en administrateur : *Installer pour tous les comptes (admin)*. |
+| Pas de `PassView Camera` dans OBS | Réglages → OBS → *Installer*. Redémarre OBS. Si l'application tourne sous un autre compte ou en administrateur : *Installer pour tous les comptes (admin)*. |
 | OBS affiche « Pas de signal » alors que PassView joue | Vérifie que « Envoyer l'image » est activé (bouton caméra de la barre). |
 | Pas de son | Vérifie le réglage Audio. Windows : **Paramètres → Confidentialité et sécurité → Microphone → Autoriser les applications de bureau** doit être activé (l'entrée de la carte est vue comme un micro). |
-| Couleurs délavées / trop contrastées | Réglages → Plage de couleurs. |
+| Couleurs délavées / trop contrastées | Réglages → Image → Plage de couleurs. |
 | Image saccadée | Mets la carte en 1080p60 (pas 4K30). Si la carte n'offre que du MJPEG, essaie « Décodeur MJPEG : Media Foundation ». |
 | Image un peu pixelisée (petits carrés) | La carte est en USB 2.0 et compresse l'image : laisse « Nettoyer la compression » activé. Une carte USB 3, branchée sur un port USB 3, envoie l'image sans compression. |
 | « Media Foundation n'est pas disponible » | Windows « N » : installe le *Media Feature Pack* (Paramètres → Applications → Fonctionnalités facultatives). |
@@ -226,7 +240,7 @@ Fichiers utiles :
 
 ### Désinstaller
 
-Réglages → Caméra virtuelle → **Désinstaller la caméra virtuelle**, ferme PassView, puis supprime son
+Réglages → OBS → **Désinstaller la caméra virtuelle**, ferme PassView, puis supprime son
 dossier et `%APPDATA%\PassView`. PassView n'écrit rien d'autre sur ton PC.
 
 ### Ligne de commande
@@ -271,18 +285,18 @@ Works with any console and any UVC (driverless) capture card.
   is closed. OBS can be started before or after PassView.
 - **Audio** with a queue capped at 40 ms so it stays in sync.
 - **Recovers by itself**: card unplugged/replugged, sleep/resume, resolution change, console restart.
-- A clean UI that **gets out of the way** while you play.
+- A clean UI that **gets out of the way** while you play, with three one-click **modes** (Réactif,
+  Fluide, Stream) and the delay of each option shown next to it.
 - **Keeps the screen on** while the console's picture is shown, even if you never touch the PC.
 - **Generated frames (option)**: a game running at 30 fps is shown at 60 fps; PassView computes the
   in-between picture on the GPU with the RIFE neural network. Off by default (see below).
 - **Sharpness (option)**: AMD FidelityFX CAS on screen, generated frames included (Settings ›
-  Display › Netteté). About 0.1 ms of GPU work, no added latency. The virtual camera gets the
+  Image › Netteté). About 0.1 ms of GPU work, no added latency. The virtual camera gets the
   original picture.
-- **JPEG cleanup (experimental, off by default since 1.3.11: with a real USB 2.0 card it lost frames and
-  a PC froze soon after, cause still being looked for)**: a USB 2.0 card cannot carry 1080p60 uncompressed, so it sends
+- **JPEG cleanup (on by default, shown only for cards that send JPEG)**: a USB 2.0 card cannot carry 1080p60 uncompressed, so it sends
   JPEG; the NV12 it seems to offer is Windows decoding that JPEG. PassView takes the card's JPEG itself,
   decodes it on the GPU and removes its 8x8 squares and ringing there (≈ 1 ms) without
-  moving away from what the card sent (Settings › Display › Nettoyer la compression). No effect on cards
+  moving away from what the card sent (Settings › Image › Nettoyer la compression). No effect on cards
   that send uncompressed pictures.
 
 ### Install
@@ -312,14 +326,14 @@ The interface is in French.
 ### Generated frames (30 → 60 fps)
 
 For games locked at 30 fps on a 60 Hz screen. Over HDMI the console still sends 60 frames per second,
-each game picture twice. With the option on (Settings › Display, or G), PassView spots the copies and
+each game picture twice. With the option on (the Fluide mode, Settings › Fluidité, or G), PassView spots the copies and
 replaces them with a picture computed halfway between two game pictures.
 
 The middle picture is computed by the [RIFE](https://github.com/hzwer/Practical-RIFE) v4.22 lite neural
 network, made for frame interpolation. It estimates motion on a reduced picture (960 × 540), then
 PassView builds the middle picture at full resolution, with a sharp (Catmull-Rom) filter wherever
 the estimated motion is reliable. Needs a Vulkan GPU (any recent AMD, NVIDIA or
-Intel GPU): without one, Display says so and frames go through unchanged. A middle picture that is
+Intel GPU): without one, the Fluidité tab says so and frames go through unchanged. A middle picture that is
 not ready in time is replaced by the real one (never a wait).
 
 - **Cost: ≈ 33 ms of extra latency** (two frames at 60 Hz), because the next picture is needed to
@@ -333,11 +347,11 @@ not ready in time is replaced by the real one (never a wait).
   rhythm must last half a second before it starts again.
 - **Text and HUD stay sharp**: fixed elements drawn over the game (score, ammo, subtitles, names)
   are recognised after 2-3 pictures and no longer move with the scene scrolling behind them.
-- **Motion precision** (Display): *Normale* (960 × 540) or *Haute* (1088 × 612). Haute gets small
+- **Motion precision** (Fluidité tab): *Normale* (960 × 540) or *Haute* (1088 × 612). Haute gets small
   objects and fine motion more right, with no extra latency, but the GPU works ≈ 20% more (≈ 15 ms
   instead of 13 on an RX 9060 XT). When the GPU is too busy, PassView uses Normale for a minute,
   then tries Haute again by itself.
-- **Smoothness** (Display): *Normale* or *Max*. In Max, each picture waits one more frame (≈ 50 ms
+- **Smoothness** (Fluidité tab): *Normale* or *Max*. In Max, each picture waits one more frame (≈ 50 ms
   instead of 33, the sound follows). When the game sends a picture late (it stays 3 frames instead
   of 2, about once a second in some games), PassView no longer shows it twice: RIFE computes two
   pictures, at one third and two thirds. RIFE also gets two frames instead of one for each picture
@@ -355,7 +369,8 @@ not ready in time is replaced by the real one (never a wait).
 - Limits: small halos may show around very fast or overlapping objects, and fine textures scrolling
   fast are a little blurrier.
 - **Virtual camera (OBS)**: by default it receives the real frames, unchanged and undelayed. To stream
-  or record at a smooth 60 fps, also turn on **Settings › Camera › "Generated frames in the camera"**:
+  or record at a smooth 60 fps, pick the **Stream** mode, or turn on **Settings › OBS › "Images générées dans
+  la caméra"**:
   OBS then gets exactly what you see (33 ms of delay on the feed).
 
 ### OBS guide
@@ -376,9 +391,9 @@ Sync Offset* to 0–50 ms. Leave OBS audio monitoring off (PassView already play
 | "No capture card detected" | Replug the card, preferably into a rear USB 3 port, no hub. |
 | "No signal" | Turn the console on, check the HDMI cable, **disable HDCP** in the console settings. |
 | "Card used by another application" | Close any app that opens the card directly. In OBS use `PassView Camera`, not the card. |
-| No `PassView Camera` in OBS | Settings → Virtual camera → *Install*, restart OBS. For apps running as another user or elevated: *Install for all accounts (admin)*. |
+| No `PassView Camera` in OBS | Settings → OBS → *Install*, restart OBS. For apps running as another user or elevated: *Install for all accounts (admin)*. |
 | No sound | Check the Audio settings and *Settings → Privacy & security → Microphone → Let desktop apps access your microphone*. |
-| Washed-out colours | Settings → Colour range. |
+| Washed-out or too strong colours | Settings → Image → Plage de couleurs. |
 | Slightly blocky picture | The card is on USB 2.0 and compresses the picture: keep "Nettoyer la compression" on. A USB 3 card on a USB 3 port sends it uncompressed. |
 | "Media Foundation is not available" | Windows "N" editions: install the *Media Feature Pack*. |
 
@@ -386,7 +401,7 @@ Settings: `%APPDATA%\PassView\settings.json` · log: `%APPDATA%\PassView\logs\pa
 line a minute while video flows: frames received, VSync, generated frames and how many were late) ·
 camera DLL: `%LOCALAPPDATA%\PassView\camera\`.
 
-**Uninstall**: Settings → Virtual camera → *Uninstall*, close PassView, delete its folder and
+**Uninstall**: Settings → OBS → *Uninstall*, close PassView, delete its folder and
 `%APPDATA%\PassView`.
 
 ---

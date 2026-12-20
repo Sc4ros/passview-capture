@@ -100,6 +100,12 @@ AppOptions ParseCommandLine()
             if (v == L"normale" || v == L"normal") o.smooth = 1;
             else if (v == L"max") o.smooth = 2;
             else o.error = "Valeur inconnue pour --fluidite: " + Utf8(v) + " (normale ou max)";
+        } else if (a == L"--reglages" || a == L"--réglages") {
+            const std::wstring v = ToLower(next());
+            static const wchar_t* const tabs[] = {L"image", L"fluidite", L"son", L"obs", L"avance"};
+            for (int t = 0; t < 5; ++t)
+                if (v == tabs[t]) o.settingsTab = t;
+            if (o.settingsTab < 0) o.error = "Valeur inconnue pour --reglages: " + Utf8(v) + " (image, fluidite, son, obs ou avance)";
         } else if (a == L"--double30") {
             const std::wstring v = ToLower(next());
             if (v == L"on") o.double30 = 2;
@@ -140,6 +146,7 @@ Usage: PassView.exe [options]
   --precision <normale|haute>  Précision du mouvement des images générées, pour cette fois
   --fluidite <normale|max>  Fluidité des images générées (max : +17 ms, moins d'à-coups), pour cette fois
   --double30 <on|off>      Carte à 30 images/s : 60 à l'écran avec les images générées, pour cette fois
+  --reglages <onglet>      Ouvre les réglages sur un onglet : image, fluidite, son, obs ou avance
   --nettoyage <on|off>     Nettoyer la compression (cartes USB 2.0, qui envoient du JPEG), pour cette fois
   --run-seconds <N>        Mesure pendant N secondes, exporte un CSV et quitte
   --test-source <motif>    Remplace la carte par une source de test (développement) :

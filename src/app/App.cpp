@@ -89,6 +89,7 @@ int App::Run(const AppOptions& options)
     if (options.jpegCleanup) settings_.jpegCleanup = options.jpegCleanup >= 2;
     if (options.runSeconds > 0) settings_.firstRunDone = true;
     ui_.Init(&settings_);
+    if (options.settingsTab >= 0) ui_.OpenSettings(options.settingsTab);
 
     const HRESULT hrCom = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     HRESULT hr = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
@@ -986,6 +987,21 @@ void App::Tick(bool force)
     if (ui_.NeedsDeviceList()) devicesCache_ = pipeline_.Devices();
     ui::UiFrameInput in;
     in.newVersion = newVersion_;
+    // The delay in the control bar, refreshed each second: arrival -> screen (DXGI frame statistics, with
+    // VSync), else arrival -> Present (without VSync the picture is on screen at once).
+    if (!streaming) {
+        delayShownMs_ = 0;
+        delayQpc_ = 0;
+    } else if (!delayQpc_ || time::ToMs(now - delayQpc_) >= 1000.0) {
+        const uint64_t n = display_.ScreenCount();
+        const double sum = display_.ScreenSumMs();
+        if (settings_.vsync && delayQpc_ && n > delayCount_) delayShownMs_ = (sum - delaySum_) / double(n - delayCount_);
+        else if (stats_.Count() > 0) delayShownMs_ = stats_.ArrivalToPresent(60).avg;
+        delayCount_ = n;
+        delaySum_ = sum;
+        delayQpc_ = now;
+    }
+    in.delayMs = delayShownMs_;
     in.device = renderer_.Device();
     in.status = &status;
     in.devices = &devicesCache_;

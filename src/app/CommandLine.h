@@ -21,6 +21,7 @@ struct AppOptions {
     // --fluidite: 0 = saved setting, 1 = Normale, 2 = Max (this run only)
     int smooth = 0;
     int double30 = 0; // --double30 on|off (0 = the saved setting)
+    int settingsTab = -1; // --reglages <onglet>: the settings open on that tab (ui::UiLayer::SettingsTab)
     // --nettoyage: 0 = saved setting, 1 = off, 2 = on (this run only)
     int jpegCleanup = 0;
 

@@ -153,6 +153,10 @@ private:
     int64_t halfDueQpc_ = 0;
     uint64_t lastCaptureSeq_ = 0; // the card's number of its last picture
     bool doubling_ = false;
+    int64_t delayQpc_ = 0;        // the control bar's delay (see Tick): when it was last measured...
+    uint64_t delayCount_ = 0;     // ...and the screen measures then
+    double delaySum_ = 0;
+    double delayShownMs_ = 0;
     int64_t settingsDirtyQpc_ = 0;
     uint64_t presentedFrames_ = 0;
 };

@@ -4,6 +4,7 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 
 #include "ui/Icons.h"
@@ -291,6 +292,31 @@ void UiLayer::DrawControlBar(const UiFrameInput& in, UiActions& out, float alpha
         ImGui::SameLine(0, S(8));
     };
 
+    // The delay PassView adds, measured (arrival -> screen). Click = the detailed measures (F3).
+    if (in.delayMs > 0.0 && st.state == PipelineState::Streaming) {
+        separator();
+        const std::string value = std::format("{:.0f} ms", in.delayMs);
+        ImGui::PushFont(fonts_.semibold, size::Small);
+        const ImVec2 vs = ImGui::CalcTextSize(value.c_str());
+        ImGui::PopFont();
+        const ImVec2 is = ImGui::CalcTextSize(ICON_STOPWATCH);
+        const float w = S(10) + is.x + S(7) + vs.x + S(10);
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        if (ImGui::InvisibleButton("##delay", ImVec2(w, btn))) {
+            settings_->showStats = !settings_->showStats;
+            out.settingsChanged = true;
+        }
+        const bool hov = ImGui::IsItemHovered();
+        Tooltip("Délai ajouté par PassView, de l'arrivée de l'image à l'écran (mesuré). Clic : le détail (F3).");
+        if (hov) dl->AddRectFilled(p, ImVec2(p.x + w, p.y + btn), IM_COL32(255, 255, 255, 18), btn * 0.5f);
+        const ImVec4 tint = in.delayMs <= 20.0 ? color::Good : in.delayMs <= 55.0 ? color::TextDim : color::Warn;
+        dl->AddText(ImVec2(p.x + S(10), p.y + (btn - is.y) * 0.5f), U32(tint), ICON_STOPWATCH);
+        ImGui::PushFont(fonts_.semibold, size::Small);
+        dl->AddText(ImVec2(p.x + S(10) + is.x + S(7), p.y + (btn - vs.y) * 0.5f), U32(hov ? color::Text : color::TextDim),
+            value.c_str());
+        ImGui::PopFont();
+    }
+
     // Generated frames (only when the option is on): lit while pictures are being computed,
     // dim in standby. Click = settings, like the source.
     if (settings_->frameGen) {
@@ -308,7 +334,8 @@ void UiLayer::DrawControlBar(const UiFrameInput& in, UiActions& out, float alpha
         const bool hov = ImGui::IsItemHovered();
         std::string tip;
         if (active)
-            tip = "Images générées actives : RIFE calcule une image sur deux (+33 ms).";
+            tip = settings_->frameGenSmooth ? "Images générées actives : RIFE calcule une image sur deux (+50 ms, fluidité Max)."
+                                            : "Images générées actives : RIFE calcule une image sur deux (+33 ms).";
         else if (in.rifeState == 3)
             tip = "Images générées impossibles : RIFE ne peut pas tourner sur cette carte graphique. Rien n'est ajouté.";
         else if (in.rifeState != 2)
@@ -421,398 +448,156 @@ void UiLayer::DrawControlBar(const UiFrameInput& in, UiActions& out, float alpha
 
 // ---------------------------------------------------------------------------------------------
 // Settings side panel
-
-void UiLayer::DrawSettingsPanel(const UiFrameInput& in, UiActions& out)
-{
-    Settings& s = *settings_;
-    const PipelineStatus& st = *in.status;
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
-    const float width = std::min(S(400), vp->WorkSize.x * 0.9f);
-    const float t = EaseOutCubic(panelAnim_.value);
-    const float margin = S(12);
-    const float x = vp->WorkPos.x + vp->WorkSize.x - (width + margin) * t;
-
-    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, std::min(1.0f, panelAnim_.value * 1.4f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(22), S(18)));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.071f, 0.078f, 0.106f, 0.97f));
-    ImGui::SetNextWindowPos(ImVec2(x, vp->WorkPos.y + margin), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(width, vp->WorkSize.y - margin * 2 - S(84)), ImGuiCond_Always);
-    ImGui::Begin("##settings", nullptr,
-        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-            ImGuiWindowFlags_NoFocusOnAppearing);
-
-    // Header
-    ImGui::PushFont(fonts_.semibold, size::Title);
-    ImGui::TextUnformatted("Réglages");
-    ImGui::PopFont();
-    ImGui::SameLine(ImGui::GetContentRegionMax().x - S(32));
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - S(4));
-    if (IconButton("##close", ICON_XMARK, S(32), false, "Fermer (Échap)")) settingsOpen_ = false;
-
-    ImGui::BeginChild("##scroll", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
-    const float full = ImGui::GetContentRegionAvail().x - S(8); // keep air between controls and the scrollbar
-
-    // ---- Newer version on GitHub (only when the startup check found one)
-    if (!in.newVersion.empty()) {
-        ImGui::Dummy(ImVec2(0, S(6)));
-        ImGui::TextColored(color::AccentHover, ICON_DOWNLOAD "  PassView %s est disponible", in.newVersion.c_str());
-        ImGui::PushFont(nullptr, size::Small);
-        ImGui::PushStyleColor(ImGuiCol_Text, color::TextDim);
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + full);
-        ImGui::TextWrapped("Tu as la version %s. La page de téléchargement s'ouvre dans ton navigateur.", PASSVIEW_VERSION);
-        ImGui::PopTextWrapPos();
-        ImGui::PopStyleColor();
-        ImGui::PopFont();
-        if (PrimaryButton("Télécharger la nouvelle version", ImVec2(full, S(38)))) out.openUpdatePage = true;
-    }
-
-    // ---- Video source
-    SectionHeader("SOURCE VIDÉO");
-    const DeviceEntry* current = nullptr;
-    if (in.devices) {
-        for (const auto& d : *in.devices)
-            if (d.info.symbolicLink == st.deviceLink) current = &d;
-    }
-    ImGui::TextUnformatted("Carte de capture");
-    {
-        const std::string preview = s.deviceLink.empty()
-                                        ? (st.deviceName.empty() ? std::string("Automatique") : "Automatique · " + Utf8(st.deviceName))
-                                        : Utf8(s.deviceName);
-        ImGui::SetNextItemWidth(full - S(44));
-        if (ImGui::BeginCombo("##device", preview.c_str(), ImGuiComboFlags_HeightLarge)) {
-            if (ImGui::Selectable("Automatique (recommandé)", s.deviceLink.empty())) {
-                s.deviceLink.clear();
-                s.deviceName.clear();
-                s.autoMode = true;
-                out.videoSourceChanged = out.settingsChanged = true;
-            }
-            if (in.devices) {
-                for (const auto& d : *in.devices) {
-                    const std::string label = Utf8(d.info.name) + (d.isVirtual ? "  (caméra virtuelle)" : "");
-                    ImGui::PushID(Utf8(d.info.symbolicLink).c_str());
-                    if (ImGui::Selectable(label.c_str(), !s.deviceLink.empty() && d.info.symbolicLink == s.deviceLink)) {
-                        s.deviceLink = d.info.symbolicLink;
-                        s.deviceName = d.info.name;
-                        s.autoMode = true;
-                        out.videoSourceChanged = out.settingsChanged = true;
-                    }
-                    ImGui::PopID();
-                }
-            }
-            ImGui::EndCombo();
-        }
-        ImGui::SameLine(0, S(6));
-        ImGui::SetCursorPosY(ImGui::GetCursorPosY() - S(2));
-        if (IconButton("##refresh", ICON_ROTATE, S(36), false, "Rechercher à nouveau les cartes")) out.refreshDevices = true;
-    }
-
-    ImGui::TextUnformatted("Résolution, fréquence et format");
-    {
-        std::string preview = s.autoMode ? "Automatique" : std::format("{} × {} · {:.4g} fps · {}", s.modeWidth, s.modeHeight, s.modeFps, s.modeFormat);
-        if (s.autoMode && st.bestMode) preview += " · " + ShortMode(*st.bestMode);
-        ImGui::SetNextItemWidth(full);
-        if (ImGui::BeginCombo("##mode", preview.c_str(), ImGuiComboFlags_HeightLarge)) {
-            if (ImGui::Selectable("Automatique (recommandé : 1080p60, format le plus direct)", s.autoMode)) {
-                s.autoMode = true;
-                out.videoSourceChanged = out.settingsChanged = true;
-            }
-            if (current) {
-                std::vector<VideoMode> modes;
-                for (const auto& m : current->modes)
-                    if (m.Supported()) modes.push_back(m);
-                std::sort(modes.begin(), modes.end(), [](const VideoMode& a, const VideoMode& b) {
-                    if (a.width * a.height != b.width * b.height) return a.width * a.height > b.width * b.height;
-                    if (a.Fps() != b.Fps()) return a.Fps() > b.Fps();
-                    return FormatPreference(a.format) < FormatPreference(b.format);
-                });
-                for (const auto& m : modes) {
-                    const bool sel = !s.autoMode && m.width == s.modeWidth && m.height == s.modeHeight &&
-                                     std::abs(m.Fps() - s.modeFps) < 0.05 && s.modeFormat == ToString(m.format);
-                    if (ImGui::Selectable(LongMode(m).c_str(), sel)) {
-                        s.autoMode = false;
-                        s.modeWidth = m.width;
-                        s.modeHeight = m.height;
-                        s.modeFps = m.Fps();
-                        s.modeFormat = ToString(m.format);
-                        out.videoSourceChanged = out.settingsChanged = true;
-                    }
-                }
-            } else {
-                ImGui::TextDisabled("Les modes apparaîtront quand la carte sera connectée.");
-            }
-            ImGui::EndCombo();
-        }
-    }
-    {
-        // Current state line
-        const bool live = st.state == PipelineState::Streaming;
-        const ImVec2 p = ImGui::GetCursorScreenPos();
-        Led(ImGui::GetWindowDrawList(), ImVec2(p.x + S(5), p.y + ImGui::GetTextLineHeight() * 0.5f), S(3.5f),
-            U32(live ? color::Good : color::Warn), live);
-        ImGui::SetCursorScreenPos(ImVec2(p.x + S(16), p.y));
-        ImGui::PushFont(nullptr, size::Small);
-        ImGui::PushStyleColor(ImGuiCol_Text, color::TextDim);
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + full - S(16));
-        if (live && st.mode.width) {
-            std::string line = "En direct : " + LongMode(st.mode);
-            if (!st.decoder.empty() && st.decoder != "aucun") line += " · décodage " + st.decoder;
-            ImGui::TextWrapped("%s", line.c_str());
-        } else {
-            ImGui::TextWrapped("%s", ToString(st.state));
-        }
-        ImGui::PopTextWrapPos();
-        ImGui::PopStyleColor();
-        ImGui::PopFont();
-    }
-
-    // ---- Display
-    SectionHeader("AFFICHAGE");
-    ImGui::TextUnformatted("Image");
-    int scale = s.stretch ? 1 : 0;
-    if (Segmented("##scale", &scale, {"Conserver le ratio", "Étirer"}, full)) {
-        s.stretch = scale == 1;
-        out.settingsChanged = true;
-    }
-
-    ImGui::Dummy(ImVec2(0, S(4)));
-    {
-        const int pct = static_cast<int>(std::lround(s.sharpness * 100.0f));
-        const std::string value = pct <= 0 ? "Désactivée" : std::format("{} %", pct);
-        ImGui::BeginGroup();
-        SettingLabel("Netteté",
-            "Rend l'image plus nette à l'écran (AMD FidelityFX CAS), images générées comprises : les bords et les "
-            "petits détails ressortent, sans halo sur les zones unies. Aucune latence en plus. 50 % est un bon "
-            "départ ; trop haut, le bruit de la carte ressort aussi. La caméra virtuelle reçoit l'image d'origine.");
-        ImGui::EndGroup();
-        ImGui::SameLine(full - ImGui::CalcTextSize(value.c_str()).x);
-        ImGui::PushStyleColor(ImGuiCol_Text, pct <= 0 ? color::TextFaint : color::TextDim);
-        ImGui::TextUnformatted(value.c_str());
-        ImGui::PopStyleColor();
-        float v = s.sharpness;
-        if (SlimSlider("##sharpness", &v, full, ImGui::GetFrameHeight())) {
-            s.sharpness = std::round(v * 20.0f) / 20.0f; // steps of 5 %
-            out.settingsChanged = true;
-        }
-    }
-
-    ImGui::Dummy(ImVec2(0, S(4)));
-    ImGui::BeginGroup();
-    SettingLabel("Nettoyer la compression (expérimental)",
-        "Désactivé par défaut : avec une vraie carte USB 2.0, il a fait perdre des images et un PC s'est figé "
-        "peu après ; la cause est encore cherchée. "
-        "Les cartes USB 2.0 compressent l'image en JPEG, comme une photo : petits carrés, contours qui "
-        "bavent. PassView reçoit alors ce JPEG lui-même et en efface les défauts sur la carte graphique "
-        "(≈ 1 ms de calcul), sans jamais s'éloigner de ce que la carte a envoyé. Ne change rien pour les "
-        "cartes qui envoient l'image sans compression (USB 3).");
-    ImGui::EndGroup();
-    {
-        const float sw = ImGui::GetFrameHeight() * 0.82f * 1.75f;
-        ImGui::SameLine(full - sw);
-        if (ToggleSwitch("##jpegclean", &s.jpegCleanup)) {
-            out.settingsChanged = true;
-            // On USB 2.0 the card's mode changes (its JPEG, or Windows' decode of it): reopen it.
-            if (in.status && CompressesOverUsb(in.status->usb)) out.videoSourceChanged = true;
-        }
-    }
-    if (s.jpegCleanup && in.status && in.status->state == PipelineState::Streaming) {
-        ImGui::Dummy(ImVec2(0, S(2)));
-        const VideoMode& m = in.status->mode;
-        const bool raw = m.format == PixelFormat::NV12 || m.format == PixelFormat::YUY2;
-        const double bytes = double(m.width) * m.height * (m.format == PixelFormat::YUY2 ? 2.0 : 1.5) * m.Fps();
-        const bool windowsDecodes = CompressesOverUsb(in.status->usb) && raw && bytes > kUsb2BytesPerSecond;
-        const char* state =
-            in.jpegCleaned                                                       ? "Actif : ta carte envoie du JPEG, ses défauts sont effacés."
-            : m.format == PixelFormat::MJPEG && in.status->decoder == "Media Foundation"
-                ? "Inactif : le décodeur MJPEG « Media Foundation » est choisi (Avancé). Le nettoyage marche avec celui de PassView."
-            : windowsDecodes ? "Inactif : ce mode est décompressé par Windows. Mets la résolution sur « Automatique »."
-                             : "Rien à nettoyer : ta carte envoie l'image sans compression.";
-        const ImVec2 p = ImGui::GetCursorScreenPos();
-        const ImVec4 led = in.jpegCleaned ? color::Good : color::TextFaint;
-        Led(ImGui::GetWindowDrawList(), ImVec2(p.x + S(5), p.y + ImGui::GetTextLineHeight() * 0.5f), S(3.5f), U32(led),
-            in.jpegCleaned);
-        ImGui::SetCursorScreenPos(ImVec2(p.x + S(16), p.y));
-        ImGui::PushFont(nullptr, size::Small);
-        ImGui::PushStyleColor(ImGuiCol_Text, color::TextDim);
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + full - S(16));
-        ImGui::TextWrapped("%s", state);
-        ImGui::PopTextWrapPos();
-        ImGui::PopStyleColor();
-        ImGui::PopFont();
-    }
-
-    ImGui::Dummy(ImVec2(0, S(4)));
-    ImGui::BeginGroup();
-    SettingLabel("VSync", "Désactivée = latence minimale (recommandé). Active-la seulement si tu vois des déchirures gênantes.");
-    ImGui::EndGroup();
-    {
-        const float sw = ImGui::GetFrameHeight() * 0.82f * 1.75f;
-        ImGui::SameLine(full - sw);
-        if (ToggleSwitch("##vsync", &s.vsync)) out.settingsChanged = true;
-    }
-
-    ImGui::Dummy(ImVec2(0, S(4)));
-    ImGui::BeginGroup();
-    SettingLabel("Images générées (30 → 60 i/s)",
-        "Pour les jeux à 30 images/s : RIFE, un réseau de neurones, calcule l'image manquante entre deux images "
-        "du jeu. Plus fluide, mais ajoute 33 ms de latence (50 ms en fluidité Max, touche G). Le son est retardé "
-        "d'autant : il reste synchronisé. Demande une carte graphique compatible Vulkan.");
-    ImGui::EndGroup();
-    {
-        const float sw = ImGui::GetFrameHeight() * 0.82f * 1.75f;
-        ImGui::SameLine(full - sw);
-        if (ToggleSwitch("##framegen", &s.frameGen)) out.frameGenToggled = out.settingsChanged = true;
-    }
-    if (s.frameGen) {
-        ImGui::Dummy(ImVec2(0, S(2)));
-        std::string state;
-        if (in.rifeState == 3)
-            state = "RIFE indisponible (" + in.rifeInfo + ") : les images passent sans images générées.";
-        else if (in.rifeState != 2)
-            state = "Chargement de RIFE… (les images passent directement en attendant)";
-        else if (in.frameGenActive)
-            state = "Actif : une image sur deux est calculée par RIFE sur " + in.rifeInfo + ".";
-        else if (in.cardAt30 && !s.frameGenDouble)
-            state = "En veille : ta carte n'envoie que 30 images/s. Active « Carte à 30 images/s » plus bas.";
-        else
-            state = "En veille : rien n'est ajouté (jeu à plus de 30 images/s ou image fixe).";
-        const ImVec2 p = ImGui::GetCursorScreenPos();
-        const ImVec4 led = in.frameGenActive ? color::Good : color::TextFaint;
-        Led(ImGui::GetWindowDrawList(), ImVec2(p.x + S(5), p.y + ImGui::GetTextLineHeight() * 0.5f), S(3.5f), U32(led),
-            in.frameGenActive);
-        ImGui::SetCursorScreenPos(ImVec2(p.x + S(16), p.y));
-        ImGui::PushFont(nullptr, size::Small);
-        ImGui::PushStyleColor(ImGuiCol_Text, color::TextDim);
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + full - S(16));
-        ImGui::TextWrapped("%s", state.c_str());
-        ImGui::PopTextWrapPos();
-        ImGui::PopStyleColor();
-        ImGui::PopFont();
-
-        ImGui::Dummy(ImVec2(0, S(4)));
-        SettingLabel("Précision du mouvement",
-            "Haute : RIFE regarde l'image en 1088 pixels de large au lieu de 960. Les petits objets et les "
-            "mouvements fins sont plus justes, sans latence en plus, mais la carte graphique travaille ≈ 30 % "
-            "de plus. Si elle est trop occupée, PassView passe en Normale, puis réessaie la Haute tout seul.");
-        int precision = s.frameGenHighPrecision ? 1 : 0;
-        if (Segmented("##precision", &precision, {"Normale", "Haute"}, full)) {
-            s.frameGenHighPrecision = precision == 1;
-            out.precisionChanged = out.settingsChanged = true;
-        }
-        if (in.precisionFallback) {
-            ImGui::PushFont(nullptr, size::Small);
-            ImGui::PushStyleColor(ImGuiCol_Text, color::TextDim);
-            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + full);
-            ImGui::TextWrapped("La carte graphique est très occupée : Normale est utilisée en attendant, la Haute "
-                               "reviendra toute seule.");
-            ImGui::PopTextWrapPos();
-            ImGui::PopStyleColor();
-            ImGui::PopFont();
-        }
-
-        ImGui::Dummy(ImVec2(0, S(4)));
-        SettingLabel("Fluidité",
-            "Max : chaque image attend une image de plus (50 ms de latence au lieu de 33). Quand le jeu envoie une "
-            "image en retard, RIFE calcule deux images au lieu de montrer la même deux fois : moins d'à-coups. RIFE "
-            "a aussi deux fois plus de temps pour chaque image, ce qui aide la précision Haute.");
-        int smooth = s.frameGenSmooth ? 1 : 0;
-        if (Segmented("##smooth", &smooth, {"Normale", "Max"}, full)) {
-            s.frameGenSmooth = smooth == 1;
-            out.smoothChanged = out.settingsChanged = true;
-        }
-
-        ImGui::Dummy(ImVec2(0, S(4)));
-        ImGui::BeginGroup();
-        SettingLabel("Carte à 30 images/s : 60 à l'écran",
-            "Pour les cartes qui n'envoient que 30 images/s au PC : PassView ajoute une image calculée par RIFE "
-            "entre deux images de la carte. Même délai que les images générées (33 ms, 50 en fluidité Max). "
-            "Sans effet avec une carte à 60 images/s.");
-        ImGui::EndGroup();
-        {
-            const float sw = ImGui::GetFrameHeight() * 0.82f * 1.75f;
-            ImGui::SameLine(full - sw);
-            if (ToggleSwitch("##double30", &s.frameGenDouble)) out.doubleChanged = out.settingsChanged = true;
-        }
-    }
-
-    ImGui::Dummy(ImVec2(0, S(4)));
-    SettingLabel("Plage de couleurs", "Si les noirs paraissent gris ou les ombres bouchées, essaie une autre plage.");
-    int range = static_cast<int>(s.colorRange);
-    if (Segmented("##range", &range, {"Auto", "Limitée", "Complète"}, full)) {
-        s.colorRange = static_cast<ColorRangeOverride>(range);
-        out.settingsChanged = true;
-    }
-
-    ImGui::Dummy(ImVec2(0, S(4)));
-    ImGui::BeginGroup();
-    SettingLabel("Mesures de latence (F3)", "Affiche ce que PassView ajoute réellement, image par image.");
-    ImGui::EndGroup();
-    {
-        const float sw = ImGui::GetFrameHeight() * 0.82f * 1.75f;
-        ImGui::SameLine(full - sw);
-        if (ToggleSwitch("##stats", &s.showStats)) out.settingsChanged = true;
-    }
-
-    DrawAudioSection(in, out, full);
-    DrawCameraSection(in, out, full);
-
-    // ---- Advanced
-    SectionHeader("AVANCÉ");
-    SettingLabel("Décodeur MJPEG", "Utilisé seulement si la carte envoie du MJPEG. libjpeg-turbo est le plus rapide.");
-    int dec = s.mjpegWithMediaFoundation ? 1 : 0;
-    if (Segmented("##dec", &dec, {"libjpeg-turbo", "Media Foundation"}, full)) {
-        s.mjpegWithMediaFoundation = dec == 1;
-        out.videoSourceChanged = out.settingsChanged = true;
-    }
-    if (!s.mjpegWithMediaFoundation) {
-        ImGui::Dummy(ImVec2(0, S(4)));
-        ImGui::BeginGroup();
-        SettingLabel("Décompresser sur la carte graphique",
-            "Même image, prête environ 1 ms plus tôt. À couper seulement si l'image MJPEG s'affiche mal.");
-        ImGui::EndGroup();
-        const float sw = ImGui::GetFrameHeight() * 0.82f * 1.75f;
-        ImGui::SameLine(full - sw);
-        if (ToggleSwitch("##jpeggpu", &s.mjpegGpuDecode)) out.settingsChanged = true;
-    }
-    ImGui::Dummy(ImVec2(0, S(4)));
-    ImGui::BeginGroup();
-    SettingLabel("Chercher les nouvelles versions", "Au démarrage, demande à GitHub si une version plus récente existe. Rien d'autre n'est envoyé.");
-    ImGui::EndGroup();
-    {
-        const float sw = ImGui::GetFrameHeight() * 0.82f * 1.75f;
-        ImGui::SameLine(full - sw);
-        if (ToggleSwitch("##updates", &s.checkUpdates)) out.settingsChanged = true;
-    }
-    ImGui::Dummy(ImVec2(0, S(6)));
-    if (ImGui::Button(ICON_FOLDER_OPEN "  Ouvrir le dossier des journaux", ImVec2(full, 0))) out.openLogsFolder = true;
-    if (ImGui::Button(ICON_CIRCLE_INFO "  Revoir l'écran d'accueil", ImVec2(full, 0))) {
-        welcomeDismissed_ = false;
-        s.firstRunDone = false;
-        settingsOpen_ = false;
-    }
-
-    ImGui::Dummy(ImVec2(0, S(14)));
-    ImGui::PushFont(nullptr, size::Small);
-    ImGui::TextColored(color::TextFaint, "PassView %s · licence MIT", PASSVIEW_VERSION);
-    ImGui::PopFont();
-    ImGui::EndChild();
-
-    ImGui::End();
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar(3);
-}
-
-// ---------------------------------------------------------------------------------------------
-// Settings: audio
+//
+// From top to bottom: three ready-made modes (one click sets everything), five tabs, and the chosen
+// tab's settings in rounded cards. A setting that changes the delay says by how much in a small pill
+// on the right (amber: adds delay, green: none or less).
 
 namespace {
 
-// Right-aligned switch on the same line as a SettingLabel group.
-bool RightSwitch(const char* id, bool* v, float full)
+const char* const kTabIds[] = {"##tabImage", "##tabSmooth", "##tabAudio", "##tabObs", "##tabAdvanced"};
+
+// What a setting does to the delay, for its pill.
+enum class Cost { Info, Free, Gain, Add };
+
+struct Badge {
+    std::string text;
+    Cost cost = Cost::Info;
+};
+
+ImVec4 CostColor(Cost c) { return c == Cost::Add ? color::Warn : c == Cost::Info ? color::TextDim : color::Good; }
+
+const char* CostTip(Cost c)
 {
-    const float sw = ImGui::GetFrameHeight() * 0.82f * 1.75f;
-    ImGui::SameLine(full - sw);
-    return ToggleSwitch(id, v);
+    switch (c) {
+    case Cost::Add: return "Délai ajouté à l'image quand cette option est active.";
+    case Cost::Free: return "N'ajoute pas de délai.";
+    case Cost::Gain: return "Fait gagner un peu de délai.";
+    default: return nullptr;
+    }
+}
+
+ImVec2 SwitchSize() // as drawn by ToggleSwitch
+{
+    const float h = ImGui::GetFrameHeight() * 0.82f;
+    return ImVec2(h * 1.75f, h);
+}
+
+// Width of a pill, 0 without one.
+float BadgeWidth(const Badge& b)
+{
+    if (b.text.empty()) return 0.0f;
+    ImGui::PushFont(nullptr, size::Small);
+    const float w = std::floor(ImGui::CalcTextSize(b.text.c_str()).x + S(14));
+    ImGui::PopFont();
+    return w;
+}
+
+// The pill, right edge at `right`, centred on a line of height `lineH` starting at `top`.
+void DrawBadge(const Badge& b, float right, float top, float lineH)
+{
+    if (b.text.empty()) return;
+    ImGui::PushFont(nullptr, size::Small);
+    const ImVec2 ts = ImGui::CalcTextSize(b.text.c_str());
+    const ImVec2 sz(std::floor(ts.x + S(14)), std::floor(ts.y + S(4)));
+    const ImVec2 b0(right - sz.x, std::floor(top + (lineH - sz.y) * 0.5f)), b1(right, b0.y + sz.y);
+    const ImVec4 tint = CostColor(b.cost);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(b0, b1, U32(tint, b.cost == Cost::Info ? 0.10f : 0.14f), sz.y * 0.5f);
+    dl->AddText(ImVec2(b0.x + S(7), b0.y + S(2)), U32(tint), b.text.c_str());
+    ImGui::PopFont();
+    if (const char* tip = CostTip(b.cost); tip && ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(b0, b1)) {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(10), S(7)));
+        ImGui::SetTooltip("%s", tip);
+        ImGui::PopStyleVar();
+    }
+}
+
+// A setting's title over `width`, with its pill right-aligned at the end of the first line.
+void RowTitle(const char* title, const Badge& badge, float width)
+{
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float bw = BadgeWidth(badge);
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width - (bw > 0.0f ? bw + S(10) : 0.0f));
+    ImGui::TextUnformatted(title);
+    ImGui::PopTextWrapPos();
+    DrawBadge(badge, p.x + width, p.y, ImGui::GetTextLineHeight());
+}
+
+void RowHelp(const char* text, float width)
+{
+    if (!text || !*text) return;
+    ImGui::PushFont(nullptr, size::Small);
+    ImGui::PushStyleColor(ImGuiCol_Text, color::TextDim);
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+    ImGui::TextUnformatted(text);
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+}
+
+// A live state: a small light and a short sentence.
+void StateLine(const std::string& text, ImVec4 led, bool glow, float width)
+{
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::PushFont(nullptr, size::Small);
+    Led(ImGui::GetWindowDrawList(), ImVec2(p.x + S(5), p.y + ImGui::GetTextLineHeight() * 0.5f), S(3.5f), U32(led), glow);
+    ImGui::SetCursorScreenPos(ImVec2(p.x + S(16), p.y));
+    ImGui::PushStyleColor(ImGuiCol_Text, color::TextDim);
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width - S(16));
+    ImGui::TextUnformatted(text.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+}
+
+// A setting with a switch on the right, level with its title. Returns true when toggled.
+bool SwitchRow(const char* id, const char* title, const Badge& badge, const char* help, bool* value, float width)
+{
+    const ImVec2 sw = SwitchSize();
+    const ImVec2 top = ImGui::GetCursorScreenPos();
+    const float textW = width - sw.x - S(12);
+    ImGui::BeginGroup();
+    RowTitle(title, badge, textW);
+    RowHelp(help, textW);
+    ImGui::EndGroup();
+    const float textH = ImGui::GetItemRectSize().y;
+    const float lineH = ImGui::GetTextLineHeight();
+    const float switchY = std::floor(top.y + (lineH - sw.y) * 0.5f);
+    ImGui::SetCursorScreenPos(ImVec2(top.x + width - sw.x, switchY));
+    const bool changed = ToggleSwitch(id, value);
+    ImGui::SetCursorScreenPos(ImVec2(top.x, std::max(top.y + textH, switchY + sw.y)));
+    ImGui::Dummy(ImVec2(0, 0));
+    return changed;
+}
+
+// Thin line between two settings of a card.
+void RowSeparator(float width)
+{
+    ImGui::Dummy(ImVec2(0, S(4)));
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x, p.y), ImVec2(p.x + width, p.y), IM_COL32(255, 255, 255, 15), 1.0f);
+    ImGui::Dummy(ImVec2(0, S(4)));
+}
+
+void FaintNote(const char* text, float width)
+{
+    ImGui::PushFont(nullptr, size::Small);
+    ImGui::PushStyleColor(ImGuiCol_Text, color::TextFaint);
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+    ImGui::TextUnformatted(text);
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+}
+
+// The ready-made modes. Réactif: no generated frames. Fluide: generated frames on a synchronised
+// screen. Stream: the same, and OBS gets the generated frames too. -1: the settings match none.
+int CurrentMode(const Settings& s)
+{
+    if (!s.frameGen) return 0;
+    if (!s.vsync) return -1;
+    return s.virtualCamEnabled && s.virtualCamFrameGen ? 2 : 1;
 }
 
 // Combo listing audio endpoints, with an automatic first entry. Returns true on change.
@@ -847,77 +632,559 @@ bool AudioCombo(const char* id, const char* autoLabel, const std::vector<AudioDe
 
 } // namespace
 
-void UiLayer::DrawAudioSection(const UiFrameInput& in, UiActions& out, float full)
+void UiLayer::OpenSettings(int tab)
+{
+    settingsOpen_ = true;
+    settingsTab_ = std::clamp(tab, 0, kTabCount - 1);
+    NotifyActivity();
+}
+
+void UiLayer::BeginCard(const char* title)
+{
+    if (title) {
+        ImGui::Dummy(ImVec2(0, S(6)));
+        ImGui::PushFont(fonts_.semibold, size::Small);
+        ImGui::TextColored(color::TextFaint, "%s", title);
+        ImGui::PopFont();
+    }
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    cardSplit_.Split(dl, 2);
+    cardSplit_.SetCurrentChannel(dl, 1); // the content; the card's background goes under it in EndCard
+    cardTop_ = ImGui::GetCursorScreenPos();
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(S(8), S(5)));
+    ImGui::Dummy(ImVec2(0, S(9)));
+    ImGui::Indent(S(14));
+}
+
+void UiLayer::EndCard(float width)
+{
+    ImGui::Unindent(S(14));
+    ImGui::Dummy(ImVec2(0, S(9)));
+    const float bottom = ImGui::GetCursorScreenPos().y - ImGui::GetStyle().ItemSpacing.y;
+    ImGui::PopStyleVar();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    cardSplit_.SetCurrentChannel(dl, 0);
+    const ImVec2 b1(cardTop_.x + width, bottom);
+    dl->AddRectFilled(cardTop_, b1, IM_COL32(255, 255, 255, 9), S(14));
+    dl->AddRect(cardTop_, b1, IM_COL32(255, 255, 255, 14), S(14), 0, 1.0f);
+    cardSplit_.Merge(dl);
+}
+
+void UiLayer::ApplyMode(int mode, const UiFrameInput& in, UiActions& out)
 {
     Settings& s = *settings_;
-    SectionHeader("AUDIO");
+    const bool gen = mode != 0;
+    if (s.frameGen != gen) {
+        s.frameGen = gen;
+        out.frameGenToggled = true;
+    }
+    if (gen) {
+        s.vsync = true;
+        const bool stream = mode == 2;
+        if (stream && !s.virtualCamEnabled) {
+            s.virtualCamEnabled = true;
+            out.cameraToggled = true;
+        }
+        s.virtualCamFrameGen = stream;
+        // Stream without the virtual camera: its tab shows the install button.
+        if (stream && !(in.cameraInstall && in.cameraInstall->Installed())) settingsTab_ = kTabObs;
+    }
+    out.settingsChanged = true;
+}
 
-    ImGui::BeginGroup();
-    SettingLabel("Jouer le son de la carte", "Le son de la console sort sur tes haut-parleurs ou ton casque.");
-    ImGui::EndGroup();
-    if (RightSwitch("##audioOn", &s.audioEnabled, full)) out.audioChanged = out.settingsChanged = true;
+void UiLayer::DrawModes(const UiFrameInput& in, UiActions& out, float width)
+{
+    const Settings& s = *settings_;
+    const int current = CurrentMode(s);
+    const std::string genDelay = s.frameGenSmooth ? "+50 ms" : "+33 ms";
+    struct Mode {
+        const char* icon;
+        const char* title;
+        std::string sub;
+        Cost cost;
+        const char* text;
+    };
+    const Mode modes[3] = {
+        {ICON_BOLT, "Réactif", "Délai minimum", Cost::Free,
+            "Réactif : chaque image s'affiche dès qu'elle arrive, le moins de délai possible. Pour les jeux rapides en ligne."},
+        {ICON_WIND, "Fluide", genDelay, Cost::Add,
+            "Fluide : les jeux à 30 images/s passent à 60 grâce aux images générées par l'IA. Plus doux, avec un peu "
+            "de délai ; le son suit."},
+        {ICON_TOWER_BROADCAST, "Stream", genDelay + " · OBS", Cost::Add,
+            "Stream : comme Fluide, et OBS reçoit aussi les images générées par la caméra virtuelle, pour un stream à "
+            "60 images/s."},
+    };
+
+    const float gap = S(8);
+    const float cw = std::floor((width - gap * 2.0f) / 3.0f);
+    const float ch = S(86);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImGuiStorage* storage = ImGui::GetStateStorage();
+    const float k = 1.0f - std::exp(-ImGui::GetIO().DeltaTime * 16.0f);
+    for (int i = 0; i < 3; ++i) {
+        const Mode& m = modes[i];
+        const ImVec2 c0(p.x + i * (cw + gap), p.y), c1(c0.x + cw, c0.y + ch);
+        ImGui::SetCursorScreenPos(c0);
+        ImGui::PushID(i);
+        const bool clicked = ImGui::InvisibleButton("##mode", ImVec2(cw, ch));
+        const bool hov = ImGui::IsItemHovered(), held = ImGui::IsItemActive();
+        // The highlight fades between modes.
+        const ImGuiID animId = ImGui::GetID("##sel");
+        const bool sel = i == current;
+        float t = storage->GetFloat(animId, sel ? 1.0f : 0.0f);
+        t += ((sel ? 1.0f : 0.0f) - t) * k;
+        if (std::fabs(t - (sel ? 1.0f : 0.0f)) < 0.01f) t = sel ? 1.0f : 0.0f;
+        storage->SetFloat(animId, t);
+        ImGui::PopID();
+
+        const float idle = held ? 0.085f : hov ? 0.065f : 0.04f;
+        dl->AddRectFilled(c0, c1, IM_COL32(255, 255, 255, static_cast<int>(255 * idle * (1.0f - t))), S(14));
+        if (t > 0.0f) {
+            dl->AddRectFilled(c0, c1, U32(color::Accent, 0.17f * t), S(14));
+            dl->AddRect(c0, c1, U32(color::AccentHover, 0.85f * t), S(14), 0, S(1.5f));
+        }
+        if (t < 1.0f) dl->AddRect(c0, c1, IM_COL32(255, 255, 255, static_cast<int>((hov ? 28 : 16) * (1.0f - t))), S(14), 0, 1.0f);
+
+        const ImVec4 iconCol = sel ? color::AccentHover : hov ? color::Text : color::TextDim;
+        ImGui::PushFont(nullptr, 21.0f);
+        const ImVec2 is = ImGui::CalcTextSize(m.icon);
+        dl->AddText(ImVec2(std::floor(c0.x + (cw - is.x) * 0.5f), c0.y + S(14)), U32(iconCol), m.icon);
+        ImGui::PopFont();
+        ImGui::PushFont(fonts_.semibold, size::Body);
+        const ImVec2 ts = ImGui::CalcTextSize(m.title);
+        dl->AddText(ImVec2(std::floor(c0.x + (cw - ts.x) * 0.5f), c0.y + S(42)), U32(sel || hov ? color::Text : color::TextDim),
+            m.title);
+        ImGui::PopFont();
+        ImGui::PushFont(nullptr, size::Small);
+        const ImVec2 ss = ImGui::CalcTextSize(m.sub.c_str());
+        dl->AddText(ImVec2(std::floor(c0.x + (cw - ss.x) * 0.5f), c0.y + S(62)), U32(CostColor(m.cost), sel ? 1.0f : 0.75f),
+            m.sub.c_str());
+        ImGui::PopFont();
+        if (clicked && !sel) ApplyMode(i, in, out);
+    }
+    ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + ch));
+    ImGui::Dummy(ImVec2(width, 0));
+    RowHelp(current >= 0 ? modes[current].text
+                         : "Personnalisé : tes réglages ne correspondent à aucun mode. Choisis-en un pour revenir à un "
+                           "réglage simple, ou règle tout toi-même dans les onglets.",
+        width);
+}
+
+void UiLayer::DrawTabs(float width)
+{
+    struct TabInfo {
+        const char* icon;
+        const char* label;
+    };
+    static const TabInfo tabs[kTabCount] = {
+        {ICON_IMAGE, "Image"}, {ICON_FILM, "Fluidité"}, {ICON_VOLUME_HIGH, "Son"}, {ICON_VIDEO, "OBS"}, {ICON_SLIDERS, "Avancé"}};
+    const float tw = width / static_cast<float>(kTabCount);
+    const float h = S(52);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+
+    ImGuiStorage* storage = ImGui::GetStateStorage();
+    const ImGuiID animId = ImGui::GetID("##tabpill");
+    float pos = storage->GetFloat(animId, static_cast<float>(settingsTab_));
+    pos += (static_cast<float>(settingsTab_) - pos) * (1.0f - std::exp(-ImGui::GetIO().DeltaTime * 18.0f));
+    if (std::fabs(pos - settingsTab_) < 0.01f) pos = static_cast<float>(settingsTab_);
+    storage->SetFloat(animId, pos);
+
+    for (int i = 0; i < kTabCount; ++i) {
+        const ImVec2 t0(p.x + i * tw, p.y);
+        ImGui::SetCursorScreenPos(t0);
+        ImGui::PushID(i);
+        if (ImGui::InvisibleButton("##tab", ImVec2(tw, h))) settingsTab_ = i;
+        const bool hov = ImGui::IsItemHovered();
+        ImGui::PopID();
+        const bool sel = i == settingsTab_;
+        if (hov && !sel) dl->AddRectFilled(ImVec2(t0.x + S(3), t0.y + S(2)), ImVec2(t0.x + tw - S(3), t0.y + h - S(6)),
+                             IM_COL32(255, 255, 255, 10), S(10));
+        ImGui::PushFont(nullptr, 17.0f);
+        const ImVec2 is = ImGui::CalcTextSize(tabs[i].icon);
+        dl->AddText(ImVec2(std::floor(t0.x + (tw - is.x) * 0.5f), t0.y + S(7)),
+            U32(sel ? color::AccentHover : hov ? color::TextDim : color::TextFaint), tabs[i].icon);
+        ImGui::PopFont();
+        ImGui::PushFont(sel ? fonts_.semibold : nullptr, size::Small);
+        const ImVec2 ls = ImGui::CalcTextSize(tabs[i].label);
+        dl->AddText(ImVec2(std::floor(t0.x + (tw - ls.x) * 0.5f), t0.y + S(29)),
+            U32(sel ? color::Text : hov ? color::TextDim : color::TextFaint), tabs[i].label);
+        ImGui::PopFont();
+    }
+    dl->AddLine(ImVec2(p.x, p.y + h - 0.5f), ImVec2(p.x + width, p.y + h - 0.5f), IM_COL32(255, 255, 255, 18), 1.0f);
+    const float cx = p.x + (pos + 0.5f) * tw;
+    dl->AddRectFilled(ImVec2(cx - S(14), p.y + h - S(3)), ImVec2(cx + S(14), p.y + h), U32(color::Accent), S(2));
+    ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + h));
+    ImGui::Dummy(ImVec2(width, S(2)));
+}
+
+void UiLayer::DrawSettingsPanel(const UiFrameInput& in, UiActions& out)
+{
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float width = std::min(S(412), vp->WorkSize.x * 0.92f);
+    const float t = EaseOutCubic(panelAnim_.value);
+    const float margin = S(12);
+    const float x = vp->WorkPos.x + vp->WorkSize.x - (width + margin) * t;
+
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, std::min(1.0f, panelAnim_.value * 1.4f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(20), S(18)));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.067f, 0.073f, 0.100f, 0.975f));
+    ImGui::SetNextWindowPos(ImVec2(x, vp->WorkPos.y + margin), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(width, vp->WorkSize.y - margin * 2 - S(84)), ImGuiCond_Always);
+    ImGui::Begin("##settings", nullptr,
+        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+            ImGuiWindowFlags_NoFocusOnAppearing);
+
+    // Header
+    ImGui::PushFont(fonts_.semibold, size::Title);
+    ImGui::TextUnformatted("Réglages");
+    ImGui::PopFont();
+    ImGui::SameLine(ImGui::GetContentRegionMax().x - S(32));
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - S(4));
+    if (IconButton("##close", ICON_XMARK, S(32), false, "Fermer (Échap)")) settingsOpen_ = false;
+    const float w = ImGui::GetContentRegionAvail().x;
+
+    // A newer version on GitHub (only when the startup check found one).
+    if (!in.newVersion.empty()) {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float h = S(46);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), U32(color::Accent, 0.14f), S(12));
+        dl->AddRect(p, ImVec2(p.x + w, p.y + h), U32(color::Accent, 0.45f), S(12), 0, 1.0f);
+        ImGui::SetCursorScreenPos(ImVec2(p.x + S(12), p.y + (h - ImGui::GetTextLineHeight()) * 0.5f));
+        ImGui::TextColored(color::AccentHover, ICON_DOWNLOAD "  PassView %s est disponible", in.newVersion.c_str());
+        const float bw = S(118);
+        ImGui::SetCursorScreenPos(ImVec2(p.x + w - bw - S(8), p.y + S(8)));
+        if (PrimaryButton("Télécharger", ImVec2(bw, h - S(16)))) out.openUpdatePage = true;
+        Tooltip(std::format("Tu as la version {}. La page de téléchargement s'ouvre dans ton navigateur.", PASSVIEW_VERSION).c_str());
+        ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + h));
+        ImGui::Dummy(ImVec2(w, S(2)));
+    }
+
+    ImGui::Dummy(ImVec2(0, S(2)));
+    DrawModes(in, out, w);
+    ImGui::Dummy(ImVec2(0, S(2)));
+    DrawTabs(w);
+
+    ImGui::BeginChild(kTabIds[settingsTab_], ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+    // Air between the cards and the scrollbar, when there is one.
+    const float full = ImGui::GetContentRegionAvail().x - (ImGui::GetScrollMaxY() > 0.0f ? S(6) : 0.0f);
+    switch (settingsTab_) {
+    case kTabImage: DrawImageTab(in, out, full); break;
+    case kTabSmooth: DrawSmoothTab(in, out, full); break;
+    case kTabAudio: DrawAudioTab(in, out, full); break;
+    case kTabObs: DrawObsTab(in, out, full); break;
+    default: DrawAdvancedTab(in, out, full); break;
+    }
+    ImGui::Dummy(ImVec2(0, S(12)));
+    ImGui::EndChild();
+
+    ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(3);
+}
+
+// ---- Image: the card, the picture
+
+void UiLayer::DrawImageTab(const UiFrameInput& in, UiActions& out, float w)
+{
+    Settings& s = *settings_;
+    const PipelineStatus& st = *in.status;
+    const float inner = w - S(28);
+
+    BeginCard("CARTE DE CAPTURE");
+    const DeviceEntry* current = nullptr;
+    if (in.devices) {
+        for (const auto& d : *in.devices)
+            if (d.info.symbolicLink == st.deviceLink) current = &d;
+    }
+    RowTitle("Carte", {}, inner);
+    {
+        const std::string preview = s.deviceLink.empty()
+                                        ? (st.deviceName.empty() ? std::string("Automatique") : "Automatique · " + Utf8(st.deviceName))
+                                        : Utf8(s.deviceName);
+        ImGui::SetNextItemWidth(inner - S(44));
+        if (ImGui::BeginCombo("##device", preview.c_str(), ImGuiComboFlags_HeightLarge)) {
+            if (ImGui::Selectable("Automatique (recommandé)", s.deviceLink.empty())) {
+                s.deviceLink.clear();
+                s.deviceName.clear();
+                s.autoMode = true;
+                out.videoSourceChanged = out.settingsChanged = true;
+            }
+            if (in.devices) {
+                for (const auto& d : *in.devices) {
+                    const std::string label = Utf8(d.info.name) + (d.isVirtual ? "  (caméra virtuelle)" : "");
+                    ImGui::PushID(Utf8(d.info.symbolicLink).c_str());
+                    if (ImGui::Selectable(label.c_str(), !s.deviceLink.empty() && d.info.symbolicLink == s.deviceLink)) {
+                        s.deviceLink = d.info.symbolicLink;
+                        s.deviceName = d.info.name;
+                        s.autoMode = true;
+                        out.videoSourceChanged = out.settingsChanged = true;
+                    }
+                    ImGui::PopID();
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine(0, S(8));
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() - S(2.5f));
+        if (IconButton("##refresh", ICON_ROTATE, S(36), false, "Rechercher à nouveau les cartes")) out.refreshDevices = true;
+    }
+    ImGui::Dummy(ImVec2(0, S(2)));
+    RowTitle("Résolution et fréquence", {}, inner);
+    {
+        std::string preview = s.autoMode ? "Automatique" : std::format("{} × {} · {:.4g} fps · {}", s.modeWidth, s.modeHeight, s.modeFps, s.modeFormat);
+        if (s.autoMode && st.bestMode) preview += " · " + ShortMode(*st.bestMode);
+        ImGui::SetNextItemWidth(inner);
+        if (ImGui::BeginCombo("##mode", preview.c_str(), ImGuiComboFlags_HeightLarge)) {
+            if (ImGui::Selectable("Automatique (recommandé : 1080p60, format le plus direct)", s.autoMode)) {
+                s.autoMode = true;
+                out.videoSourceChanged = out.settingsChanged = true;
+            }
+            if (current) {
+                std::vector<VideoMode> modes;
+                for (const auto& m : current->modes)
+                    if (m.Supported()) modes.push_back(m);
+                std::sort(modes.begin(), modes.end(), [](const VideoMode& a, const VideoMode& b) {
+                    if (a.width * a.height != b.width * b.height) return a.width * a.height > b.width * b.height;
+                    if (a.Fps() != b.Fps()) return a.Fps() > b.Fps();
+                    return FormatPreference(a.format) < FormatPreference(b.format);
+                });
+                for (const auto& m : modes) {
+                    const bool sel = !s.autoMode && m.width == s.modeWidth && m.height == s.modeHeight &&
+                                     std::abs(m.Fps() - s.modeFps) < 0.05 && s.modeFormat == ToString(m.format);
+                    if (ImGui::Selectable(LongMode(m).c_str(), sel)) {
+                        s.autoMode = false;
+                        s.modeWidth = m.width;
+                        s.modeHeight = m.height;
+                        s.modeFps = m.Fps();
+                        s.modeFormat = ToString(m.format);
+                        out.videoSourceChanged = out.settingsChanged = true;
+                    }
+                }
+            } else {
+                ImGui::TextDisabled("Les modes apparaîtront quand la carte sera connectée.");
+            }
+            ImGui::EndCombo();
+        }
+    }
+    ImGui::Dummy(ImVec2(0, S(1)));
+    {
+        const bool live = st.state == PipelineState::Streaming;
+        std::string line;
+        if (live && st.mode.width) {
+            line = "En direct : " + LongMode(st.mode);
+            if (!st.decoder.empty() && st.decoder != "aucun") line += " · décodage " + st.decoder;
+        } else {
+            line = ToString(st.state);
+        }
+        StateLine(line, live ? color::Good : color::Warn, live, inner);
+    }
+    EndCard(w);
+
+    BeginCard("IMAGE");
+    RowTitle("Format", {}, inner);
+    int scale = s.stretch ? 1 : 0;
+    if (Segmented("##scale", &scale, {"Conserver le ratio", "Étirer"}, inner)) {
+        s.stretch = scale == 1;
+        out.settingsChanged = true;
+    }
+
+    RowSeparator(inner);
+    RowTitle("Netteté", {"0 ms", Cost::Free}, inner);
+    RowHelp("Fait ressortir les bords et les petits détails, sans halo, images générées comprises. 50 % est un bon "
+            "départ. La caméra virtuelle reçoit l'image d'origine.",
+        inner);
+    {
+        const int pct = static_cast<int>(std::lround(s.sharpness * 100.0f));
+        const std::string value = pct <= 0 ? "Aucune" : std::format("{} %", pct);
+        const float valueW = S(54);
+        float v = s.sharpness;
+        if (SlimSlider("##sharpness", &v, inner - valueW, ImGui::GetFrameHeight())) {
+            s.sharpness = std::round(v * 20.0f) / 20.0f; // steps of 5 %
+            out.settingsChanged = true;
+        }
+        ImGui::SameLine(0, 0);
+        const ImVec2 vs = ImGui::CalcTextSize(value.c_str());
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::SetCursorScreenPos(ImVec2(p.x + valueW - vs.x, p.y + (ImGui::GetFrameHeight() - vs.y) * 0.5f));
+        ImGui::TextColored(pct <= 0 ? color::TextFaint : color::TextDim, "%s", value.c_str());
+    }
+
+    // Only for cards that send JPEG (USB 2.0): nothing to clean otherwise.
+    const bool jpegCard = CompressesOverUsb(st.usb) || st.mode.format == PixelFormat::MJPEG;
+    if (jpegCard) {
+        RowSeparator(inner);
+        if (SwitchRow("##jpegclean", "Nettoyer la compression", {"≈ 0 ms", Cost::Free},
+                "Ta carte compresse l'image en JPEG, comme une photo : petits carrés, contours qui bavent. PassView "
+                "les efface sur la carte graphique, sans jamais s'éloigner de l'image envoyée.",
+                &s.jpegCleanup, inner)) {
+            out.settingsChanged = true;
+            // On USB 2.0 the card's mode changes (its JPEG, or Windows' decode of it): reopen it.
+            if (CompressesOverUsb(st.usb)) out.videoSourceChanged = true;
+        }
+        if (s.jpegCleanup && st.state == PipelineState::Streaming) {
+            const VideoMode& m = st.mode;
+            const bool raw = m.format == PixelFormat::NV12 || m.format == PixelFormat::YUY2;
+            const double bytes = double(m.width) * m.height * (m.format == PixelFormat::YUY2 ? 2.0 : 1.5) * m.Fps();
+            const bool windowsDecodes = CompressesOverUsb(st.usb) && raw && bytes > kUsb2BytesPerSecond;
+            const char* state =
+                in.jpegCleaned ? "Actif : les défauts du JPEG sont effacés."
+                : m.format == PixelFormat::MJPEG && st.decoder == "Media Foundation"
+                    ? "Inactif : le décodeur « Media Foundation » est choisi (onglet Avancé)."
+                : windowsDecodes ? "Inactif : ce mode est décompressé par Windows. Mets la résolution sur « Automatique »."
+                                 : "Rien à nettoyer : l'image arrive sans compression.";
+            ImGui::Dummy(ImVec2(0, S(1)));
+            StateLine(state, in.jpegCleaned ? color::Good : color::TextFaint, in.jpegCleaned, inner);
+        }
+    }
+
+    RowSeparator(inner);
+    RowTitle("Plage de couleurs", {}, inner);
+    RowHelp("Si les noirs paraissent gris, ou les couleurs trop fortes, essaie Limitée ou Complète.", inner);
+    int range = static_cast<int>(s.colorRange);
+    if (Segmented("##range", &range, {"Auto", "Limitée", "Complète"}, inner)) {
+        s.colorRange = static_cast<ColorRangeOverride>(range);
+        out.settingsChanged = true;
+    }
+    EndCard(w);
+}
+
+// ---- Fluidité: the screen's refresh, generated frames
+
+void UiLayer::DrawSmoothTab(const UiFrameInput& in, UiActions& out, float w)
+{
+    Settings& s = *settings_;
+    const float inner = w - S(28);
+    const std::string genDelay = s.frameGenSmooth ? "+50 ms" : "+33 ms";
+
+    BeginCard("ÉCRAN");
+    if (SwitchRow("##vsync", "Synchroniser avec l'écran (VSync)", {"≈ +8 ms", Cost::Add},
+            "Évite les lignes coupées (déchirures) quand l'image bouge. Chaque image attend le rafraîchissement "
+            "de l'écran : 8 ms en moyenne (touche V).",
+            &s.vsync, inner))
+        out.settingsChanged = true;
+    EndCard(w);
+
+    BeginCard("IMAGES GÉNÉRÉES");
+    if (SwitchRow("##framegen", "Images générées (30 → 60 i/s)", {genDelay, Cost::Add},
+            "Pour les jeux à 30 images/s : une IA (RIFE) invente l'image qui manque entre deux images du jeu. Plus "
+            "fluide, avec un peu de délai ; le son suit (touche G).",
+            &s.frameGen, inner))
+        out.frameGenToggled = out.settingsChanged = true;
+    if (s.frameGen) {
+        std::string state;
+        if (in.rifeState == 3)
+            state = "Impossible ici (" + in.rifeInfo + ") : les images passent sans images générées.";
+        else if (in.rifeState != 2)
+            state = "Chargement de l'IA… Les images passent directement en attendant.";
+        else if (in.frameGenActive)
+            state = "Actif : une image sur deux est calculée sur " + in.rifeInfo + ".";
+        else if (in.cardAt30 && !s.frameGenDouble)
+            state = "En veille : ta carte n'envoie que 30 images/s. Active « Carte à 30 images/s » plus bas.";
+        else
+            state = "En veille : rien n'est ajouté (jeu à plus de 30 images/s, ou image fixe).";
+        ImGui::Dummy(ImVec2(0, S(1)));
+        StateLine(state, in.frameGenActive ? color::Good : color::TextFaint, in.frameGenActive, inner);
+
+        RowSeparator(inner);
+        RowTitle("Précision du mouvement", {"0 ms", Cost::Free}, inner);
+        RowHelp("Haute : les mouvements fins sont plus justes, mais la carte graphique travaille environ 30 % de plus.", inner);
+        int precision = s.frameGenHighPrecision ? 1 : 0;
+        if (Segmented("##precision", &precision, {"Normale", "Haute"}, inner)) {
+            s.frameGenHighPrecision = precision == 1;
+            out.precisionChanged = out.settingsChanged = true;
+        }
+        if (in.precisionFallback)
+            StateLine("Carte graphique très occupée : Normale en attendant, la Haute reviendra toute seule.", color::Warn,
+                false, inner);
+
+        RowSeparator(inner);
+        RowTitle("Fluidité", {"Max : +17 ms", Cost::Add}, inner);
+        RowHelp("Max : moins d'à-coups quand le jeu a un raté, au prix d'une image de délai en plus.", inner);
+        int smooth = s.frameGenSmooth ? 1 : 0;
+        if (Segmented("##smooth", &smooth, {"Normale", "Max"}, inner)) {
+            s.frameGenSmooth = smooth == 1;
+            out.smoothChanged = out.settingsChanged = true;
+        }
+
+        if (in.cardAt30) { // only for a card that sends 30 images/s
+            RowSeparator(inner);
+            if (SwitchRow("##double30", "Carte à 30 images/s : 60 à l'écran", {},
+                    "Ta carte n'envoie que 30 images/s : PassView ajoute une image calculée entre chacune.", &s.frameGenDouble,
+                    inner))
+                out.doubleChanged = out.settingsChanged = true;
+        }
+    }
+    EndCard(w);
+}
+
+// ---- Son
+
+void UiLayer::DrawAudioTab(const UiFrameInput& in, UiActions& out, float w)
+{
+    Settings& s = *settings_;
+    const float inner = w - S(28);
+
+    BeginCard("SON DE LA CARTE");
+    if (SwitchRow("##audioOn", "Jouer le son de la carte", {},
+            "Le son de la console sort sur tes haut-parleurs ou ton casque. Avec les images générées, il est retardé "
+            "d'autant : il reste synchronisé.",
+            &s.audioEnabled, inner))
+        out.audioChanged = out.settingsChanged = true;
 
     ImGui::BeginDisabled(!s.audioEnabled);
-    ImGui::Dummy(ImVec2(0, S(4)));
-    ImGui::TextUnformatted("Entrée (son de la carte)");
-    if (AudioCombo("##audioIn", "Automatique : entrée audio de la carte", in.audioInputs, s.audioInputId, s.audioInputName, full))
+    RowSeparator(inner);
+    RowTitle("Entrée (son de la carte)", {}, inner);
+    if (AudioCombo("##audioIn", "Automatique : entrée audio de la carte", in.audioInputs, s.audioInputId, s.audioInputName, inner))
         out.audioChanged = out.settingsChanged = true;
-    ImGui::TextUnformatted("Sortie");
-    if (AudioCombo("##audioOut", "Sortie par défaut de Windows", in.audioOutputs, s.audioOutputId, s.audioOutputName, full))
+    ImGui::Dummy(ImVec2(0, S(2)));
+    RowTitle("Sortie", {}, inner);
+    if (AudioCombo("##audioOut", "Sortie par défaut de Windows", in.audioOutputs, s.audioOutputId, s.audioOutputName, inner))
         out.audioChanged = out.settingsChanged = true;
 
-    // Live state: LED + text + level meter.
+    // Live state: light + text + level meter.
     if (const AudioStatus* au = in.audio) {
         const bool running = au->state == AudioState::Running;
-        const ImVec2 p = ImGui::GetCursorScreenPos();
-        const ImVec4 led = running ? color::Good : au->state == AudioState::Error ? color::Bad : color::Warn;
-        Led(ImGui::GetWindowDrawList(), ImVec2(p.x + S(5), p.y + ImGui::GetTextLineHeight() * 0.5f), S(3.5f), U32(led), running);
-        ImGui::SetCursorScreenPos(ImVec2(p.x + S(16), p.y));
-        ImGui::PushFont(nullptr, size::Small);
-        ImGui::PushStyleColor(ImGuiCol_Text, color::TextDim);
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + full - S(16));
         std::string line;
         if (!s.audioEnabled) line = "Son désactivé";
         else if (running) line = std::format("{} → {} · {:.0f} ms en file", Utf8(au->inputName), Utf8(au->outputName), au->bufferedMs);
         else line = au->message.empty() ? "Démarrage…" : au->message;
-        ImGui::TextWrapped("%s", line.c_str());
-        ImGui::PopTextWrapPos();
-        ImGui::PopStyleColor();
-        ImGui::PopFont();
+        ImGui::Dummy(ImVec2(0, S(1)));
+        StateLine(line, running ? color::Good : au->state == AudioState::Error ? color::Bad : color::Warn, running, inner);
         if (running && au->level >= 0.0f) {
             const ImVec2 m = ImGui::GetCursorScreenPos();
             const float h = S(4);
             ImDrawList* dl = ImGui::GetWindowDrawList();
-            dl->AddRectFilled(ImVec2(m.x + S(16), m.y), ImVec2(m.x + full, m.y + h), IM_COL32(255, 255, 255, 20), h);
+            dl->AddRectFilled(ImVec2(m.x + S(16), m.y), ImVec2(m.x + inner, m.y + h), IM_COL32(255, 255, 255, 20), h);
             // Perceptual scale: -60 dB .. 0 dB.
             const float db = au->level > 0.0f ? 20.0f * std::log10(au->level) : -60.0f;
             const float t = std::clamp((db + 60.0f) / 60.0f, 0.0f, 1.0f);
             if (t > 0.0f)
-                dl->AddRectFilled(ImVec2(m.x + S(16), m.y), ImVec2(m.x + S(16) + (full - S(16)) * t, m.y + h),
+                dl->AddRectFilled(ImVec2(m.x + S(16), m.y), ImVec2(m.x + S(16) + (inner - S(16)) * t, m.y + h),
                     U32(t > 0.95f ? color::Warn : color::Good), h);
-            ImGui::Dummy(ImVec2(full, h + S(2)));
+            ImGui::Dummy(ImVec2(inner, h));
         }
     }
-    ImGui::PushFont(nullptr, size::Small);
-    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + full);
-    ImGui::TextColored(color::TextFaint,
-        "Pour OBS : ajoute une source « Capture audio entrant » sur l'entrée audio de la carte (voir le guide OBS).");
-    ImGui::PopTextWrapPos();
-    ImGui::PopFont();
     ImGui::EndDisabled();
+    EndCard(w);
+
+    ImGui::Dummy(ImVec2(0, S(2)));
+    FaintNote("Pour OBS : ajoute une source « Capture audio entrant » sur l'entrée audio de la carte (voir le guide OBS).", w);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Settings: virtual camera
+// ---- OBS: the virtual camera
 
-void UiLayer::DrawCameraSection(const UiFrameInput& in, UiActions& out, float full)
+void UiLayer::DrawObsTab(const UiFrameInput& in, UiActions& out, float w)
 {
     Settings& s = *settings_;
+    const float inner = w - S(28);
     const CameraInstallInfo info = in.cameraInstall ? *in.cameraInstall : CameraInstallInfo{};
     const bool installed = info.Installed();
-    SectionHeader("CAMÉRA VIRTUELLE");
 
-    // State line
+    BeginCard("CAMÉRA VIRTUELLE");
     {
         const CameraStatus* cam = in.camera;
         std::string line;
@@ -942,42 +1209,35 @@ void UiLayer::DrawCameraSection(const UiFrameInput& in, UiActions& out, float fu
             line = "Prête. Aucune application ne la lit pour l'instant.";
             led = color::Accent;
         }
-        const ImVec2 p = ImGui::GetCursorScreenPos();
-        Led(ImGui::GetWindowDrawList(), ImVec2(p.x + S(5), p.y + ImGui::GetTextLineHeight() * 0.5f), S(3.5f), U32(led), glow);
-        ImGui::SetCursorScreenPos(ImVec2(p.x + S(16), p.y));
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + full - S(16));
-        ImGui::TextWrapped("%s", line.c_str());
-        ImGui::PopTextWrapPos();
+        StateLine(line, led, glow, inner);
     }
 
     ImGui::BeginDisabled(in.cameraBusy);
     if (installed) {
-        ImGui::Dummy(ImVec2(0, S(4)));
-        ImGui::BeginGroup();
-        SettingLabel("Envoyer l'image", "Coupe pour masquer le jeu dans OBS sans fermer PassView.");
-        ImGui::EndGroup();
-        if (RightSwitch("##camOn", &s.virtualCamEnabled, full)) out.cameraToggled = out.settingsChanged = true;
+        RowSeparator(inner);
+        if (SwitchRow("##camOn", "Envoyer l'image", {}, "Coupe pour masquer le jeu dans OBS sans fermer PassView.",
+                &s.virtualCamEnabled, inner))
+            out.cameraToggled = out.settingsChanged = true;
 
-        ImGui::Dummy(ImVec2(0, S(4)));
+        RowSeparator(inner);
         ImGui::BeginDisabled(!s.frameGen);
-        ImGui::BeginGroup();
-        SettingLabel("Images générées dans la caméra",
-            s.frameGen ? "OBS reçoit aussi les images calculées : 60 images/s fluides pour un jeu à 30 images/s. "
-                         "Le flux de la caméra prend le même retard que l'écran (33 ms)."
-                       : "Active d'abord « Images générées » dans Affichage.");
-        ImGui::EndGroup();
-        if (RightSwitch("##camFrameGen", &s.virtualCamFrameGen, full)) out.settingsChanged = true;
+        const Badge camBadge = s.frameGen ? Badge{s.frameGenSmooth ? "+50 ms" : "+33 ms", Cost::Add} : Badge{};
+        if (SwitchRow("##camFrameGen", "Images générées dans la caméra", camBadge,
+                s.frameGen ? "OBS reçoit aussi les images calculées : 60 images/s fluides pour un jeu à 30 images/s."
+                           : "Active d'abord « Images générées » dans l'onglet Fluidité.",
+                &s.virtualCamFrameGen, inner))
+            out.settingsChanged = true;
         ImGui::EndDisabled();
     }
 
-    ImGui::Dummy(ImVec2(0, S(4)));
-    ImGui::TextUnformatted("Nom dans OBS");
+    RowSeparator(inner);
+    RowTitle("Nom dans OBS", {}, inner);
     if (!cameraNameInit_) {
         strncpy_s(cameraNameBuf_, s.virtualCamName.c_str(), _TRUNCATE);
         cameraNameInit_ = true;
     }
     const float applyW = S(96);
-    ImGui::SetNextItemWidth(full - applyW - S(6));
+    ImGui::SetNextItemWidth(inner - applyW - S(6));
     ImGui::InputText("##vcamname", cameraNameBuf_, sizeof(cameraNameBuf_));
     ImGui::SameLine(0, S(6));
     const std::string typed = cameraNameBuf_;
@@ -991,30 +1251,80 @@ void UiLayer::DrawCameraSection(const UiFrameInput& in, UiActions& out, float fu
     }
     ImGui::EndDisabled();
     Tooltip("Après un changement de nom, choisis à nouveau la caméra dans OBS.");
+    ImGui::EndDisabled();
+    EndCard(w);
 
-    ImGui::Dummy(ImVec2(0, S(6)));
+    ImGui::Dummy(ImVec2(0, S(4)));
+    ImGui::BeginDisabled(in.cameraBusy);
     if (!installed) {
-        if (PrimaryButton(ICON_DOWNLOAD "  Installer la caméra virtuelle", ImVec2(full, S(40)))) out.cameraInstall = true;
-        ImGui::PushFont(nullptr, size::Small);
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + full);
-        ImGui::TextColored(color::TextFaint, "Pour ton compte Windows, sans droits administrateur. Visible dans OBS, Discord, Teams, Zoom…");
-        ImGui::PopTextWrapPos();
-        ImGui::PopFont();
+        if (PrimaryButton(ICON_DOWNLOAD "  Installer la caméra virtuelle", ImVec2(w, S(40)))) out.cameraInstall = true;
+        FaintNote("Pour ton compte Windows, sans droits administrateur. Visible dans OBS, Discord, Teams, Zoom…", w);
     } else {
-        if (ImGui::Button(ICON_TRASH "  Désinstaller la caméra virtuelle", ImVec2(full, 0))) out.cameraUninstall = true;
+        if (ImGui::Button(ICON_TRASH "  Désinstaller la caméra virtuelle", ImVec2(w, 0))) out.cameraUninstall = true;
     }
     if (!info.machine) {
-        if (ImGui::Button(ICON_SHIELD "  Installer pour tous les comptes (admin)", ImVec2(full, 0))) out.cameraInstallMachine = true;
+        if (ImGui::Button(ICON_SHIELD "  Installer pour tous les comptes (admin)", ImVec2(w, 0))) out.cameraInstallMachine = true;
         Tooltip("Seulement si une application ne voit pas la caméra installée pour ton compte.");
     }
     ImGui::EndDisabled();
+    ImGui::Dummy(ImVec2(0, S(2)));
+    const std::string guide = "Image en 1920 × 1080 (bandes noires si besoin). Dans OBS : Sources > + > Périphérique de "
+                              "capture vidéo > « " +
+                              (installed ? Utf8(info.Name()) : s.virtualCamName) + " ».";
+    FaintNote(guide.c_str(), w);
+}
 
+// ---- Avancé
+
+void UiLayer::DrawAdvancedTab(const UiFrameInput& in, UiActions& out, float w)
+{
+    Settings& s = *settings_;
+    const PipelineStatus& st = *in.status;
+    const float inner = w - S(28);
+
+    BeginCard("MESURES");
+    if (SwitchRow("##stats", "Afficher les mesures (F3)", {}, "Ce que PassView ajoute vraiment, image par image.",
+            &s.showStats, inner))
+        out.settingsChanged = true;
+    EndCard(w);
+
+    // Only for cards that send JPEG (USB 2.0).
+    if (CompressesOverUsb(st.usb) || st.mode.format == PixelFormat::MJPEG) {
+        BeginCard("DÉCODAGE DU JPEG DE LA CARTE");
+        RowTitle("Décodeur", {}, inner);
+        RowHelp("libjpeg-turbo, celui de PassView, est le plus rapide et permet de nettoyer la compression.", inner);
+        int dec = s.mjpegWithMediaFoundation ? 1 : 0;
+        if (Segmented("##dec", &dec, {"libjpeg-turbo", "Media Foundation"}, inner)) {
+            s.mjpegWithMediaFoundation = dec == 1;
+            out.videoSourceChanged = out.settingsChanged = true;
+        }
+        if (!s.mjpegWithMediaFoundation) {
+            RowSeparator(inner);
+            if (SwitchRow("##jpeggpu", "Décompresser sur la carte graphique", {"−1 ms", Cost::Gain},
+                    "Même image, prête environ 1 ms plus tôt. À couper seulement si l'image s'affiche mal.",
+                    &s.mjpegGpuDecode, inner))
+                out.settingsChanged = true;
+        }
+        EndCard(w);
+    }
+
+    BeginCard("APPLICATION");
+    if (SwitchRow("##updates", "Chercher les nouvelles versions", {},
+            "Au démarrage, demande à GitHub si une version plus récente existe. Rien d'autre n'est envoyé.",
+            &s.checkUpdates, inner))
+        out.settingsChanged = true;
+    EndCard(w);
+
+    ImGui::Dummy(ImVec2(0, S(4)));
+    if (ImGui::Button(ICON_FOLDER_OPEN "  Ouvrir le dossier des journaux", ImVec2(w, 0))) out.openLogsFolder = true;
+    if (ImGui::Button(ICON_CIRCLE_INFO "  Revoir l'écran d'accueil", ImVec2(w, 0))) {
+        welcomeDismissed_ = false;
+        s.firstRunDone = false;
+        settingsOpen_ = false;
+    }
+    ImGui::Dummy(ImVec2(0, S(8)));
     ImGui::PushFont(nullptr, size::Small);
-    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + full);
-    ImGui::TextColored(color::TextFaint,
-        "Image fixe en 1920 × 1080 (bandes noires si besoin). Dans OBS : Sources > + > Périphérique de capture vidéo > « %s ».",
-        installed ? Utf8(info.Name()).c_str() : s.virtualCamName.c_str());
-    ImGui::PopTextWrapPos();
+    ImGui::TextColored(color::TextFaint, "PassView %s · licence MIT", PASSVIEW_VERSION);
     ImGui::PopFont();
 }
 

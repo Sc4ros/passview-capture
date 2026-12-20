@@ -41,6 +41,7 @@ struct UiFrameInput {
     const std::vector<AudioDeviceInfo>* audioInputs = nullptr;  // only when NeedsDeviceList()
     const std::vector<AudioDeviceInfo>* audioOutputs = nullptr;
     std::string newVersion; // newer PassView release on GitHub, empty = none (or not checked)
+    double delayMs = 0;     // delay PassView adds, arrival -> screen, over the last second (0 = unknown)
 };
 
 // What the user asked for this frame; App applies it.
@@ -91,6 +92,7 @@ public:
     bool CloseTopmost(); // Esc: closes the settings panel first. Returns true if it consumed the key.
     void ShowToast(std::string text, const char* icon = nullptr, float seconds = 1.8f);
     void ForceWelcome() { welcomeDismissed_ = false; }
+    void OpenSettings(int tab); // tab: SettingsTab (--reglages)
 
     void Draw(const UiFrameInput& in, UiActions& out);
 
@@ -100,9 +102,22 @@ private:
     void DrawSettingsPanel(const UiFrameInput& in, UiActions& out);
     void DrawWelcome(const UiFrameInput& in, UiActions& out);
     void DrawToast(float dt);
-    void DrawAudioSection(const UiFrameInput& in, UiActions& out, float full);
-    void DrawCameraSection(const UiFrameInput& in, UiActions& out, float full);
+    // Settings panel: modes, tabs, and each tab's cards (see DrawSettingsPanel).
+    enum SettingsTab { kTabImage, kTabSmooth, kTabAudio, kTabObs, kTabAdvanced, kTabCount };
+    void DrawModes(const UiFrameInput& in, UiActions& out, float width);
+    void ApplyMode(int mode, const UiFrameInput& in, UiActions& out);
+    void DrawTabs(float width);
+    void DrawImageTab(const UiFrameInput& in, UiActions& out, float width);
+    void DrawSmoothTab(const UiFrameInput& in, UiActions& out, float width);
+    void DrawAudioTab(const UiFrameInput& in, UiActions& out, float width);
+    void DrawObsTab(const UiFrameInput& in, UiActions& out, float width);
+    void DrawAdvancedTab(const UiFrameInput& in, UiActions& out, float width);
+    void BeginCard(const char* title); // rounded block of settings (title above it, optional)
+    void EndCard(float width);
 
+    int settingsTab_ = kTabImage;
+    ImDrawListSplitter cardSplit_; // a card's background is drawn under its content (EndCard)
+    ImVec2 cardTop_{};
     char cameraNameBuf_[64]{};
     bool cameraNameInit_ = false;
 

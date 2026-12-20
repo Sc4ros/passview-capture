@@ -35,3 +35,7 @@
 #define ICON_HEADPHONES "\xef\x80\xa5"          // U+f025
 #define ICON_MICROPHONE "\xef\x84\xb0"          // U+f130
 #define ICON_FILM "\xef\x80\x88"                // U+f008
+#define ICON_BOLT "\xef\x83\xa7"                // U+f0e7
+#define ICON_WIND "\xef\x9c\xae"                // U+f72e
+#define ICON_IMAGE "\xef\x80\xbe"               // U+f03e
+#define ICON_STOPWATCH "\xef\x8b\xb2"           // U+f2f2
