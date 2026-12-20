@@ -126,6 +126,8 @@ public:
     // How long after a new picture's arrival RIFE got it, and how long in-betweens waited for RIFE.
     StatSummary RifeStartDelay() const { return rifeStartDelay_.Summary(); }
     StatSummary RifeWaited() const { return rifeWaited_.Summary(); }
+    // "Fluidité : Prédiction": time the CPU takes to turn RIFE's motion into a prediction.
+    StatSummary PredictPrepared() const { return predictPrepared_.Summary(); }
 
     // Tuning knobs (exposed for the offline test tool).
     struct Tuning {
@@ -285,7 +287,7 @@ private:
     RifeEngine::Job rifeJob_;             // kept only for their memory, reused from one pair to the next
     RifeEngine::Result rifeResult_;
     uint64_t rifeFrames_ = 0, rifeLate_ = 0, rifeTight_ = 0;
-    SampleStats rifeStartDelay_, rifeWaited_, rifeReady_;
+    SampleStats rifeStartDelay_, rifeWaited_, rifeReady_, predictPrepared_;
 
     struct DeferredStore {
         int slot = -1;                    // slot waiting for its picture (-1 = none)

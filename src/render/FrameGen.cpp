@@ -831,7 +831,9 @@ void FrameGen::ShowPrediction(const FrameTiming& timing, double waitMs, Output& 
     if (predictDue_ && step > 0.0f && pending_ >= 0) {
         // (A second try, for a late picture, only looks whether RIFE is done by now.)
         if (TakeRife({jobId_, jobHalf_}, predictLate_ ? 0.0 : waitMs, DueQpc(timing))) {
+            const int64_t t0 = time::Now();
             predictReady_ = predictor_.SetMotion(slots_[pending_].colorSrv.Get(), b.colorSrv.Get(), RifeFlow(), motionKnown_, pairSpan_);
+            predictPrepared_.Add(time::ToMs(time::Now() - t0));
             motionKnown_ = true;
             predictDue_ = false;
             ++rifeFrames_;

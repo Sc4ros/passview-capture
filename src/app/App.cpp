@@ -1175,8 +1175,8 @@ void App::LogSummary()
             : precisionFallback_ ? "haute -> normale" : "haute",
             settings_.frameGenPredict ? "prédiction" : settings_.frameGenSmooth ? "max" : "normale", frameGen_.Held());
     if (settings_.frameGen && settings_.frameGenPredict && frameGen_.PredictMoved() > 0)
-        log::Info("Prédiction         : {:.0f} % du mouvement du jeu bien deviné",
-            100.0 * std::max(0.0, 1.0 - frameGen_.PredictMissed() / frameGen_.PredictMoved()));
+        log::Info("Prédiction         : {:.0f} % du mouvement du jeu bien deviné | préparée en : {}",
+            100.0 * std::max(0.0, 1.0 - frameGen_.PredictMissed() / frameGen_.PredictMoved()), fmt(frameGen_.PredictPrepared()));
     if (settings_.frameGen) {
         log::Info("RIFE démarré après : {}  (arrivée de la nouvelle image -> RIFE l'a)", fmt(frameGen_.RifeStartDelay()));
         log::Info("Attente de RIFE    : {}", fmt(frameGen_.RifeWaited()));
