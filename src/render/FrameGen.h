@@ -160,6 +160,7 @@ public:
     const Doubles& DoublePictures() const { return doubles_; }
     uint64_t Starts() const { return starts_; } // how many times generation switched on
 
+    const Predictor& PredictorForTest() const { return predictor_; }
     // For the test tool: the RIFE in-between of two frames (waits for the engine), at moment t (0 = a,
     // 1 = b). Null on failure.
     ID3D11ShaderResourceView* InterpolateRifeForTest(ID3D11Texture2D* a, ID3D11Texture2D* b, uint32_t width, uint32_t height,

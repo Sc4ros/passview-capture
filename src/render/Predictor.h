@@ -37,6 +37,9 @@ public:
 
     const SceneLayers& Layers() const { return layers_; }
     ID3D11ShaderResourceView* OutlineForTest() const { return outline_.srv.Get(); } // what is in front (R8, the picture's size)
+    ID3D11ShaderResourceView* DisplayForTest() const { return display_[0].srv.Get(); } // the game's display (RG16F, cells)
+    ID3D11ShaderResourceView* FixedForTest() const { return fixed_.srv.Get(); }        // ...to the pixel (RG16F, the picture's size)
+    ID3D11ShaderResourceView* PanelsForTest() const { return panels_[pastNow_].srv.Get(); } // its averages (RGBA16F, cells)
 
 private:
     struct Texture {
@@ -51,10 +54,13 @@ private:
         float lowSize[2], padSize[2];
         float invGridSize[2], share, step;
         int reach;
-        float memory, unused[2];
+        float memory, invCellSpan[2];
     };
     static_assert(sizeof(Params) == 96);
-    enum Shader { Small, MotionX, MotionY, Overlay, Front, HandOn, Mask, Outline, Shorten, ShortenSmooth, Paint, ShaderCount };
+    enum Shader {
+        Small, Tiny, MotionX, MotionY, Letters, Panels, Display, DisplayGrow, DisplayShrink, Strokes, Overlay, Fixed, Front, HandOn,
+        Mask, Outline, Shorten, ShortenSmooth, Paint, ShaderCount
+    };
     struct In {
         UINT slot;
         ID3D11ShaderResourceView* srv;
@@ -80,6 +86,8 @@ private:
     uint32_t width_ = 0, height_ = 0, smallW_ = 0, smallH_ = 0;
     uint32_t failedW_ = 0, failedH_ = 0; // a size whose textures could not be created (not tried again)
     Texture small_[2], evidence_[2], mask_[2], short_[2], overlay_[2], outline_;
+    uint32_t cellsW_ = 0, cellsH_ = 0; // the game's display, remembered (see CSPredictLetters)
+    Texture tiny_, past_[2], letters_, letterCells_, panels_[2], display_[2], strokes_, fixed_;
     uint32_t lowW_ = 0, lowH_ = 0, padW_ = 0, padH_ = 0; // RIFE's work size, its planes
     int cols_ = 0, rows_ = 0;                            // SceneLayers' grid
     Texture flow_, motion_[2], scene_, sceneGrid_, frontGrid_;
@@ -87,7 +95,8 @@ private:
     int smallNow_ = 0, smallCount_ = 0;     // small_: the newest picture's, how many are right
     int maskNow_ = 0, overlayNow_ = 0;      // mask_, overlay_: the latest
     bool maskRight_ = false;                // ...mask_ is the newest pair's
-    bool overlayClear_ = true;              // forget overlay_ before using it
+    int pastNow_ = 0;                       // past_, panels_: the latest
+    bool overlayClear_ = true;              // forget overlay_, past_ and panels_ before using them
     SceneLayers layers_;
     std::vector<uint16_t> halves_;
 };

@@ -16,8 +16,12 @@
 // When in doubt next to something in front, the pixel stays in place: a still patch for one frame goes unseen, a
 // character with a piece missing does not.
 //
-// Once per picture: CSPredictSmall. Once per pair: CSPredictMotionX, MotionY, Overlay, Front, HandOn (4 times), Mask,
-// Outline. Then for each frame to show: CSPredictShorten, ShortenSmooth, Draw.
+// The display is remembered from one pair to the next (CSPredictLetters to CSPredictDisplayShrink): map, score and messages
+// stay at the same place for seconds, and one pair of pictures is often not enough to tell them from the scenery.
+//
+// Once per picture: CSPredictSmall, Tiny. Once per pair: CSPredictMotionX, MotionY, Letters, Panels, Display, DisplayGrow,
+// DisplayShrink, Strokes, Overlay, Fixed, Front, HandOn (4 times), Mask, Outline. Then for each frame to show: CSPredictShorten,
+// ShortenSmooth, Draw.
 
 cbuffer PredictParams : register(b0)
 {
@@ -34,8 +38,10 @@ cbuffer PredictParams : register(b0)
     float Step;         // how long after B, as a share of the time from A to B
     int Reach;          // CSPredictHandOn: distance between the pixels read
     float Memory;       // 1: MaskBefore holds the front of the pair before
-    float2 Unused;
+    float2 InvCellSpan; // 1 / the size the cells below cover, in small pixels
 };
+
+static const float kCell = 4.0; // small pixels per cell (Tiny, Panels, Display), each way
 
 SamplerState Linear : register(s0);
 
@@ -55,6 +61,14 @@ Texture2D<float> Mask : register(t11);       // how much each small pixel of B b
 Texture2D<float> MaskBefore : register(t12); // ...and of A
 Texture2D<float> Outline : register(t13);    // Mask at the picture's size, following its outlines
 Texture2D<float2> Short : register(t14);     // how much shorter the scenery's push is at each place, in small pixels
+Texture2D<float2> Display : register(t15);   // the game's display, remembered: panels (x), letters (y) (cells)
+Texture2D<float4> Past : register(t16);      // CSPredictLetters' averages (small)
+Texture2D<float4> Tiny : register(t17);      // B, one pixel per cell
+Texture2D<float> Letters : register(t18);    // what stays on the screen (small)
+Texture2D<float4> Panels : register(t19);    // CSPredictPanels' averages (cells)
+Texture2D<float> LetterCells : register(t20); // Letters, one value per cell
+Texture2D<float> Strokes : register(t21);    // the letters themselves, at the picture's size
+Texture2D<float2> Fixed : register(t22);     // what stays in place to the pixel: Strokes with a margin (x), Overlay (y)
 
 RWTexture2D<unorm float4> PictureOut : register(u0);
 RWTexture2D<unorm float> LevelOut : register(u1);
@@ -110,6 +124,17 @@ void CSPredictSmall(uint3 id : SV_DispatchThreadID)
     PictureOut[id.xy] = float4(c * 0.25, 1.0);
 }
 
+[numthreads(8, 8, 1)]
+void CSPredictTiny(uint3 id : SV_DispatchThreadID)
+{
+    const float2 s = (float2(id.xy) + 0.5) * kCell;
+    float3 c = SmallB.SampleLevel(Linear, (s + float2(-1.0, -1.0)) * InvSmallSize, 0).rgb;
+    c += SmallB.SampleLevel(Linear, (s + float2(1.0, -1.0)) * InvSmallSize, 0).rgb;
+    c += SmallB.SampleLevel(Linear, (s + float2(-1.0, 1.0)) * InvSmallSize, 0).rgb;
+    c += SmallB.SampleLevel(Linear, (s + float2(1.0, 1.0)) * InvSmallSize, 0).rgb;
+    PictureOut[id.xy] = float4(c * 0.25, 1.0);
+}
+
 // ---- Once per pair ---------------------------------------------------------------------------------------------------
 
 static const int kMotionReach = 4; // smoothing of RIFE's motion: work-size pixels on each side
@@ -148,6 +173,205 @@ void CSPredictMotionY(uint3 id : SV_DispatchThreadID)
     MotionOut[id.xy] = d;
     const float4 s = SceneGrid.SampleLevel(Linear, (float2(id.xy) + 0.5) * InvGridSize, 0);
     ValuesOut[id.xy] = float4(lerp(d, s.xy, smoothstep(0.0, 0.25, s.z)), s.z, s.w);
+}
+
+// The game's display, remembered. Two averages over the pairs so far, where each pair counts as much as it tells: a plain
+// road, or a line the scenery slides along, looks the same whether it moved or not.
+//   - letters, icons, frames (CSPredictLetters): what a pixel has more than its surroundings. The scenery sliding by comes to
+//     nothing in the long run; what stays on the screen stays in the average, however faint, and whatever shows through it;
+//   - panels (CSPredictPanels): B is closer to A in place than moved as the scenery does, or as what is in front does. A
+//     map turns on itself, but hardly moves next to a turning camera.
+// Then (CSPredictDisplay, DisplayGrow, DisplayShrink) the cells that hold some are gathered and their holes filled. A panel stays
+// in place as a whole; of a text, the letters alone (CSPredictStrokes, Fixed), and the scenery goes on between them.
+
+// How many pairs back the averages go. Panels have two: a map the scenery shows through may look like scenery for some twenty
+// pairs in a very fast turn, so the longer one counts what goes against a panel four times less, near the screen's edges only,
+// where maps and scores are (in the middle, a character often stands: the shorter one soon lets go of where he stood).
+static const float kLetterPairs = 8.0, kPanelPairs = 12.0, kPanelPairsLong = 48.0;
+
+float2 Tones(float3 c) { return float2(0.25 * c.r + 0.5 * c.g + 0.25 * c.b, c.b - 0.5 * (c.r + c.g)); } // grey, blue-yellow
+
+[numthreads(8, 8, 1)]
+void CSPredictLetters(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)SmallSize.x || id.y >= (uint)SmallSize.y) return;
+    const float2 s = float2(id.xy) + 0.5;
+    float2 around = 0;
+    float all = 0;
+    [unroll] for (int j = -2; j <= 2; ++j) {
+        [unroll] for (int i = -2; i <= 2; ++i) {
+            const float w = Bell(i, 1.3) * Bell(j, 1.3);
+            around += w * Tones(Tiny.SampleLevel(Linear, (s + float2(i, j) * kCell) * InvCellSpan, 0).rgb);
+            all += w;
+        }
+    }
+    around /= all;
+    const float2 scene = SceneMotion(s * SmallScale);
+    const float2 more = Tones(SmallB.Load(int3(id.xy, 0)).rgb) - around;
+    // Had it moved with the scenery, would it look different?
+    const float2 beside = Tones(SmallB.SampleLevel(Linear, (s - scene / SmallScale) * InvSmallSize, 0).rgb) - around;
+    const float tells = smoothstep(0.3, 0.8, length(more - beside) / (length(more) + 0.008)) * smoothstep(3.0, 9.0, length(scene));
+    const float a = tells / kLetterPairs;
+    float4 past = Past.Load(int3(id.xy, 0)); // the average (xy), that of its square (z), the weight of both (w)
+    past += a * (float4(more, dot(more, more), 1.0) - past);
+    ValuesOut[id.xy] = past;
+
+    const float2 mean = past.xy / max(past.w, 1e-3);
+    const float strong = dot(mean, mean);
+    const float stays = strong / max(past.z / max(past.w, 1e-3), 1e-6);
+    const float there = dot(more, mean) / max(strong, 1e-6); // still there in B
+    LevelOut[id.xy] = smoothstep(0.45, 0.70, past.w) * smoothstep(0.30, 0.55, stays) * smoothstep(0.010, 0.025, sqrt(strong)) *
+                      smoothstep(0.25, 0.50, there);
+}
+
+// How far b is from a small picture around a position, a pixel off allowed.
+float Off(float3 b, Texture2D<float4> tex, float2 q)
+{
+    float least = Largest(abs(b - tex.SampleLevel(Linear, q * InvSmallSize, 0).rgb));
+    least = min(least, Largest(abs(b - tex.SampleLevel(Linear, (q + float2(1.0, 0.0)) * InvSmallSize, 0).rgb)));
+    least = min(least, Largest(abs(b - tex.SampleLevel(Linear, (q - float2(1.0, 0.0)) * InvSmallSize, 0).rgb)));
+    least = min(least, Largest(abs(b - tex.SampleLevel(Linear, (q + float2(0.0, 1.0)) * InvSmallSize, 0).rgb)));
+    return min(least, Largest(abs(b - tex.SampleLevel(Linear, (q - float2(0.0, 1.0)) * InvSmallSize, 0).rgb)));
+}
+
+[numthreads(8, 8, 1)]
+void CSPredictPanels(uint3 id : SV_DispatchThreadID)
+{
+    const float2 s = (float2(id.xy) + 0.5) * kCell, p = s * SmallScale;
+    const float2 scene = SceneMotion(p), front = FrontMotion(p);
+    const int2 last = int2(SmallSize) - 1;
+    float inPlace = 0, withScene = 0, withFront = 0, apart = 0, letters = 0, between = 0;
+    [unroll] for (int j = -3; j <= 2; ++j) { // 12x12 small pixels, one in four
+        [unroll] for (int i = -3; i <= 2; ++i) {
+            const int3 at = int3(clamp(int2(s) + 2 * int2(i, j), int2(0, 0), last), 0);
+            const float2 q = float2(at.xy) + 0.5;
+            const float3 b = SmallB.Load(at).rgb;
+            // Between the letters only: those stay in place over the scenery, which does not make a panel of it. And not what
+            // just came in from beyond the screen's edge: A does not have it.
+            const float2 was = q - scene / SmallScale;
+            const float letter = max(Largest(Letters.Gather(Linear, (q + float2(1.0, 1.0)) * InvSmallSize)),
+                max(Largest(Letters.Gather(Linear, (q + float2(-1.0, 1.0)) * InvSmallSize)),
+                    max(Largest(Letters.Gather(Linear, (q + float2(1.0, -1.0)) * InvSmallSize)),
+                        Largest(Letters.Gather(Linear, (q + float2(-1.0, -1.0)) * InvSmallSize)))));
+            const float w = all(was > 0.5) && all(was < SmallSize - 0.5) ? 1.0 - smoothstep(0.05, 0.25, letter) : 0.0;
+            inPlace += w * Largest(abs(b - SmallA.Load(at).rgb));
+            withScene += w * Off(b, SmallA, q - scene / SmallScale);
+            withFront += w * Off(b, SmallA, q - front / SmallScale);
+            apart += w * Off(b, SmallB, q - scene / SmallScale);
+            between += w;
+        }
+    }
+    [unroll] for (int k = 0; k < 16; ++k) // 8x8 small pixels
+        letters += Letters.SampleLevel(Linear, (s + 2.0 * float2(k & 3, k >> 2) - 3.0) * InvSmallSize, 0);
+    const float n = max(between, 1.0);
+    const float moved = min(withScene, lerp(withScene, withFront, smoothstep(4.0, 8.0, length(front)))) / n;
+    inPlace /= n;
+    const float goes = smoothstep(3.0, 9.0, length(scene));
+    const float tells = smoothstep(0.008, 0.030, apart / n) * smoothstep(0.15, 0.40, between / 36.0) * goes;
+    const float still = (moved - inPlace) / (moved + inPlace + 0.004);
+    const float4 past = Panels.Load(int3(id.xy, 0)) * (1.0 - 0.005 * goes); // (nothing to tell it by for long: forgotten)
+    const float2 fromEdge = min(s, SmallSize - s) / SmallSize;
+    const float edge = 1.0 - smoothstep(0.22, 0.30, min(fromEdge.x, fromEdge.y));
+    const float held = still > 0.0 ? still : still * 0.25;
+    ValuesOut[id.xy] = past + tells * float4(float2(still, 1.0) - past.xy, edge * (float2(held, 1.0) - past.zw)) /
+                                  float4(kPanelPairs, kPanelPairs, kPanelPairsLong, kPanelPairsLong);
+    LevelOut[id.xy] = letters / 16.0;
+}
+
+[numthreads(8, 8, 1)]
+void CSPredictDisplay(uint3 id : SV_DispatchThreadID)
+{
+    float4 sum = 0;
+    float all = 0, letters = 0, allLetters = 0;
+    for (int j = -4; j <= 4; ++j) {
+        for (int i = -4; i <= 4; ++i) {
+            const int2 q = int2(id.xy) + int2(i, j);
+            const float4 v = Panels.Load(int3(q, 0)); // (0 outside)
+            const float w = Bell(i, 1.5) * Bell(j, 1.5), l = Bell(i, 1.0) * Bell(j, 1.0);
+            sum += w * v;
+            all += w;
+            letters += l * LetterCells.Load(int3(q, 0));
+            allLetters += l;
+        }
+    }
+    sum /= all;
+    // Measured on two games over 1200 pairs: a map 0.2 to 0.35, 95 % of it above -0.06; the scenery -0.4 to -0.8, 95 % of it below
+    // -0.15 (but where a character often stands).
+    const float panel = max(smoothstep(-0.08, 0.06, sum.x / max(sum.y, 1e-3)) * smoothstep(0.35, 0.60, sum.y),
+        smoothstep(0.02, 0.12, sum.z / max(sum.w, 1e-3)) * smoothstep(0.40, 0.60, sum.w));
+    MotionOut[id.xy] = float2(panel, smoothstep(0.05, 0.14, letters / allLetters));
+}
+
+// Cells: the holes filled are up to twice this wide. Panels have plain parts, which tell nothing; between letters, the scenery
+// shows.
+static const int kPanelGap = 4, kLetterGap = 1;
+
+[numthreads(8, 8, 1)]
+void CSPredictDisplayGrow(uint3 id : SV_DispatchThreadID)
+{
+    float2 most = 0;
+    for (int j = -kPanelGap - 1; j <= kPanelGap + 1; ++j) {
+        for (int i = -kPanelGap - 1; i <= kPanelGap + 1; ++i) {
+            const float2 v = Display.Load(int3(int2(id.xy) + int2(i, j), 0));
+            most = max(most, float2(v.x, max(abs(i), abs(j)) <= kLetterGap + 1 ? v.y : 0.0));
+        }
+    }
+    MotionOut[id.xy] = most;
+}
+
+[numthreads(8, 8, 1)]
+void CSPredictDisplayShrink(uint3 id : SV_DispatchThreadID) // one cell less than it grew: a margin around the display
+{
+    uint w, h;
+    Display.GetDimensions(w, h);
+    float2 least = 1;
+    for (int j = -kPanelGap; j <= kPanelGap; ++j) {
+        for (int i = -kPanelGap; i <= kPanelGap; ++i) {
+            const float2 v = Display.Load(int3(clamp(int2(id.xy) + int2(i, j), int2(0, 0), int2(w, h) - 1), 0));
+            least = min(least, float2(v.x, max(abs(i), abs(j)) <= kLetterGap ? v.y : 1.0));
+        }
+    }
+    MotionOut[id.xy] = least;
+}
+
+float PanelAt(float2 p) { return smoothstep(0.30, 0.60, Display.SampleLevel(Linear, p / SmallScale * InvCellSpan, 0).x); }
+
+// The letters themselves, at the picture's size: where the cells hold some, the pixels of B that differ from their surroundings
+// the way the letters remembered there do. (These may have shifted by a few pixels since: some games' displays sway.)
+[numthreads(8, 8, 1)]
+void CSPredictStrokes(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)OutSize.x || id.y >= (uint)OutSize.y) return;
+    const float2 s = (float2(id.xy) + 0.5) / SmallScale;
+    const float some = smoothstep(0.1, 0.4, Display.SampleLevel(Linear, s * InvCellSpan, 0).y);
+    float most = 0;
+    [branch] if (some > 0.0) {
+        float2 around = 0;
+        float all = 0;
+        [unroll] for (int j = -2; j <= 2; ++j) {
+            [unroll] for (int i = -2; i <= 2; ++i) {
+                const float w = Bell(i, 1.3) * Bell(j, 1.3);
+                around += w * Tones(Tiny.SampleLevel(Linear, (s + float2(i, j) * kCell) * InvCellSpan, 0).rgb);
+                all += w;
+            }
+        }
+        const float2 more = Tones(ColorB.Load(int3(id.xy, 0)).rgb) - around / all;
+        // The strongest letter there only, and its colour only: around a white letter everything is darker than the average, so
+        // the average around it is dark too, but it is no letter.
+        float2 letter = 0;
+        float strongest = 0;
+        [unroll] for (int n = 0; n < 25; ++n) {
+            const float4 past = Past.SampleLevel(Linear, (s + float2(n % 5, n / 5) - 2.0) * InvSmallSize, 0);
+            const float2 mean = past.xy / max(past.w, 1e-3);
+            const float strong = dot(mean, mean) * smoothstep(0.20, 0.40, dot(mean, mean) / max(past.z / max(past.w, 1e-3), 1e-6));
+            if (strong > strongest) {
+                strongest = strong;
+                letter = mean;
+            }
+        }
+        most = smoothstep(0.35, 0.60, dot(more, letter) / max(dot(letter, letter), 1e-6)) * smoothstep(0.012, 0.025, sqrt(strongest));
+    }
+    LevelOut[id.xy] = some * most;
 }
 
 // The game's display: as in Rife.hlsl (CSRifeOverlay), it stays the same in A and B and shows some detail while the
@@ -223,6 +447,17 @@ void CSPredictOverlay(uint3 id : SV_DispatchThreadID)
             0.3 * stays * smoothstep(0.26, 0.40, same) * through);
     }
     LevelOut[id.xy] = saturate(Overlay.Load(int3(id.xy, 0)) + grow);
+}
+
+[numthreads(8, 8, 1)]
+void CSPredictFixed(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)OutSize.x || id.y >= (uint)OutSize.y) return;
+    float most = 0;
+    [unroll] for (int j = -2; j <= 2; ++j)
+        [unroll] for (int i = -2; i <= 2; ++i)
+            if (i * i + j * j <= 5) most = max(most, Strokes.Load(int3(int2(id.xy) + int2(i, j), 0)));
+    MotionOut[id.xy] = float2(most, KeptLevel(Overlay.Load(int3(id.xy, 0))));
 }
 
 // Front or scenery: for each small pixel of B, whether A matches it where it would have been in the front (in place,
@@ -425,13 +660,39 @@ float HighestAround(Texture2D<float> tex, float2 p)
     return Largest(g);
 }
 
+// What stays in place around a position (Fixed has its margin already): letters remembered (x), others (y), panels (z).
+float3 StaysAround(float2 p)
+{
+    return float3(Largest(Fixed.GatherRed(Linear, p * InvOutSize)), Largest(Fixed.GatherGreen(Linear, p * InvOutSize)), PanelAt(p));
+}
+float StaysAt(float2 p)
+{
+    const float3 s = StaysAround(p);
+    return max(s.x, max(s.y, s.z));
+}
+
+// The scenery behind a letter neither A nor B shows: what is right beside it.
+float3 Behind(float2 p, float3 otherwise)
+{
+    static const float2 kAround[8] = {float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1), float2(0.7, 0.7), float2(-0.7, 0.7),
+        float2(0.7, -0.7), float2(-0.7, -0.7)};
+    float4 sum = float4(otherwise * 0.01, 0.01);
+    [unroll] for (int i = 0; i < 8; ++i) {
+        const float2 q = p + 5.0 * kAround[i], r = p + 9.0 * kAround[i];
+        sum += (1.0 - StaysAt(q)) * float4(ColorB.SampleLevel(Linear, q * InvOutSize, 0).rgb, 1.0);
+        sum += 0.15 * (1.0 - StaysAt(r)) * float4(ColorB.SampleLevel(Linear, r * InvOutSize, 0).rgb, 1.0);
+    }
+    return sum.rgb / sum.w;
+}
+
 [numthreads(8, 8, 1)]
 void CSPredictDraw(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= (uint)OutSize.x || id.y >= (uint)OutSize.y) return;
     const float2 p = float2(id.xy) + 0.5;
     const float3 here = ColorB.Load(int3(id.xy, 0)).rgb;
-    const float keep = KeptLevel(Overlay.Load(int3(id.xy, 0)));
+    const float2 fixed = Fixed.Load(int3(id.xy, 0));
+    const float keep = max(max(fixed.x, fixed.y), PanelAt(p));
     float3 c = here;
     [branch] if (keep < 1.0) {
         const float2 scene = SceneMotion(p), front = FrontMotion(p);
@@ -442,19 +703,22 @@ void CSPredictDraw(uint3 id : SV_DispatchThreadID)
             const float2 from = p - Step * Share * scene + Short.SampleLevel(Linear, p * InvOutSize, 0) * SmallScale;
             c = SampleSharp(ColorB, from);
             // Hidden by the game's display in B: that piece of scenery, from A, unless something was in front of it there.
-            const float hidden = KeptLevel(HighestAround(Overlay, from));
+            const float3 stays = StaysAround(from);
+            const float hidden = max(stays.x, max(stays.y, stays.z)) * smoothstep(0.5, 2.0, length(from - p));
             [branch] if (hidden > 0.0) {
                 const float2 before = from - scene;
                 const bool inside = Memory > 0.5 && all(before > 1.0) && all(before < OutSize - 1.0);
-                const float seen = inside ? (1.0 - KeptLevel(HighestAround(Overlay, before))) *
+                const float seen = inside ? (1.0 - StaysAt(before)) *
                                                 (1.0 - smoothstep(0.15, 0.40, MaskBefore.SampleLevel(Linear, before * InvOutSize, 0)))
                                           : 0.0;
-                c = lerp(c, lerp(here, ColorA.SampleLevel(Linear, before * InvOutSize, 0).rgb, seen), hidden);
+                // (What the scenery behind a remembered letter is like, from beside it; elsewhere this pixel itself, sharp.)
+                const float3 behind = stays.x > 0.0 ? lerp(here, Behind(from, here), stays.x) : here;
+                c = lerp(c, lerp(behind, ColorA.SampleLevel(Linear, before * InvOutSize, 0).rgb, seen), hidden);
             }
             c = lerp(c, here, smoothstep(0.35, 0.60, HighestAround(Outline, from))); // still the front: what is here stays
         }
         [branch] if (cover > 0.0)
-            c = lerp(c, lerp(SampleSharp(ColorB, fromFront), here, KeptLevel(HighestAround(Overlay, fromFront))), cover);
+            c = lerp(c, lerp(SampleSharp(ColorB, fromFront), here, StaysAt(fromFront)), cover);
         c = lerp(c, here, keep);
     }
     PictureOut[id.xy] = float4(c, 1.0);
