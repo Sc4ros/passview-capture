@@ -432,6 +432,75 @@ int PredictMain(int argc, wchar_t** argv)
     return failed ? 1 : 0;
 }
 
+// fgtest doubles: a made-up game at 30 images/s whose display blinks at 60, then a console that sends half pictures, then
+// a real moment at 60: does FrameGen tell them apart (FrameGen::DoublePictures)? Without RIFE, on the CPU.
+int DoublesMain()
+{
+    W = 640;
+    H = 360;
+    Gpu gpu;
+    pv::FrameGen fg;
+    if (!gpu.Init(true) || !fg.Init(gpu.dev.Get(), gpu.ctx.Get())) return 1;
+    uint64_t seq = 0;
+    const auto scene = [](int pos) { // squares of all greys sliding by
+        std::vector<uint8_t> p(size_t(W) * H * 4, 255);
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                const uint32_t h = (uint32_t((x + pos) / 24) * 73856093u) ^ (uint32_t(y / 24) * 19349663u);
+                std::fill_n(&p[(size_t(y) * W + x) * 4], 3, uint8_t(40 + (h * 2654435761u >> 24) % 176));
+            }
+        return p;
+    };
+    const auto give = [&](const std::vector<uint8_t>& p) {
+        gpu.Upload(p);
+        pv::FrameTiming t;
+        t.seq = ++seq;
+        t.tArrival = int64_t(seq);
+        fg.Process(gpu.frame.Get(), gpu.frameSrv.Get(), W, H, Signature(p), t);
+        fg.AfterPresent();
+    };
+    const auto icon = [](std::vector<uint8_t> p, bool on) {
+        for (int y = 20; y < 44; ++y)
+            for (int x = 600; x < 624; ++x) std::fill_n(&p[(size_t(y) * W + x) * 4], 3, uint8_t(on ? 250 : 10));
+        return p;
+    };
+    int pos = 0, bad = 0;
+    const auto expect = [&](const char* what, uint64_t all, uint64_t details, uint64_t parts) {
+        static pv::FrameGen::Doubles before;
+        const auto d = fg.DoublePictures();
+        const bool ok = d.all - before.all == all && d.details - before.details == details && d.parts - before.parts == parts;
+        std::printf("%-34s : %llu images coup sur coup, %llu details, %llu coupees%s\n", what, (unsigned long long)(d.all - before.all),
+            (unsigned long long)(d.details - before.details), (unsigned long long)(d.parts - before.parts), ok ? "" : "   ERREUR");
+        bad += !ok;
+        before = d;
+    };
+    for (int i = 0; i < 20; ++i) {
+        const auto p = scene(pos += 14);
+        give(p);
+        give(p);
+    }
+    expect("jeu a 30 images/s", 0, 0, 0);
+    for (int i = 0; i < 10; ++i) {
+        const auto p = scene(pos += 14);
+        give(icon(p, i & 1));
+        give(icon(p, !(i & 1)));
+    }
+    expect("une icone clignote a 60", 10, 10, 0);
+    for (int i = 0; i < 6; ++i) {
+        const auto p = scene(pos += 14), next = scene(pos + 14);
+        auto half = p;
+        std::copy(next.begin(), next.begin() + half.size() / 3, half.begin()); // the console began the next one
+        give(p);
+        give(half);
+    }
+    expect("images coupees en deux", 11, 0, 11); // each half picture, and the whole one after it
+    for (int i = 0; i < 8; ++i) give(scene(pos += 7));
+    std::printf("vrai passage a 60 images/s            : %llu details\n", (unsigned long long)(fg.DoublePictures().details - 10));
+    bad += fg.DoublePictures().details != 10;
+    std::printf(bad ? "%d ERREUR(S)\n" : "tout est correct\n", bad);
+    return bad ? 1 : 0;
+}
+
 // RIFE's motion as written for the predictor mode (see below).
 bool LoadMotion(const std::string& path, std::vector<uint16_t>& planes, pv::SceneLayers::Flow& flow)
 {
@@ -1826,6 +1895,7 @@ int wmain(int argc, wchar_t** argv)
         else if (a.rfind("step=", 0) == 0) g_step = static_cast<float>(std::atof(a.c_str() + 5));
     }
     if (argc >= 3 && !wcscmp(argv[1], L"predict")) return PredictMain(argc, argv);
+    if (argc >= 2 && !wcscmp(argv[1], L"doubles")) return DoublesMain();
     if (argc >= 3 && !wcscmp(argv[1], L"layers")) return LayersMain(argv[2]);
     if (argc >= 3 && !wcscmp(argv[1], L"predictor")) return PredictorMain(argv[2], argc >= 4 && !wcscmp(argv[3], L"warp=1"));
     if (argc >= 3 && !wcscmp(argv[1], L"predictseq")) return PredictSeqMain(argv[2], argc < 4 || wcscmp(argv[3], L"paced=0"));

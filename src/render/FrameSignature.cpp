@@ -51,6 +51,27 @@ float PictureChange(const FrameSignature& a, const FrameSignature& b)
     return static_cast<float>(second) / 16.0f; // 16 samples per block
 }
 
+ChangedArea WhereChanged(const FrameSignature& a, const FrameSignature& b)
+{
+    ChangedArea area;
+    if (!a.Valid() || a.cols != b.cols || a.rows != b.rows || a.sums.size() != b.sums.size()) return area;
+    constexpr int kLimit = 24; // 1.5 levels, 16 samples per block
+    size_t changed = 0;
+    uint32_t last = 0;
+    area.allRows = a.rows;
+    for (uint32_t r = 0; r < a.rows; ++r) {
+        size_t here = 0;
+        for (size_t i = size_t{r} * a.cols, end = i + a.cols; i < end; ++i) here += std::abs(int{a.sums[i]} - int{b.sums[i]}) > kLimit;
+        if (!here) continue;
+        if (!changed) area.firstRow = r;
+        last = r;
+        changed += here;
+    }
+    if (changed) area.rows = last - area.firstRow + 1;
+    area.share = static_cast<float>(changed) / static_cast<float>(a.sums.size());
+    return area;
+}
+
 float GlobalShift(const FrameSignature& a, const FrameSignature& b)
 {
     if (!a.Valid() || a.cols != b.cols || a.rows != b.rows || a.sums.size() != b.sums.size()) return 0.0f;

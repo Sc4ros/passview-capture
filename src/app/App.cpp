@@ -642,7 +642,8 @@ void App::LogMinute(const PipelineStatus& status)
     const int64_t now = time::Now();
     const MinuteLog m{now, pipeline_.CapturedFrames(), pipeline_.DroppedFrames(), frameGen_.Generated(), frameGen_.RifeFrames(),
         frameGen_.RifeLate(), frameGen_.Starts(), catchUps_, catchUpsHidden_, fgFrames_, fgActiveFrames_, display_.ScreenCount(),
-        frameGen_.FastPairs(), frameGen_.Held(), display_.ScreenSumMs(), frameGen_.PredictMoved(), frameGen_.PredictMissed()};
+        frameGen_.FastPairs(), frameGen_.Held(), display_.ScreenSumMs(), frameGen_.PredictMoved(), frameGen_.PredictMissed(),
+        frameGen_.DoublePictures()};
     const MinuteLog& o = minuteLog_;
     // A new start: no video, first call, or a counter started again from zero (statistics reset).
     if (status.state != PipelineState::Streaming || !o.qpc || m.captured < o.captured || m.dropped < o.dropped ||
@@ -672,6 +673,9 @@ void App::LogMinute(const PipelineStatus& status)
         if (settings_.frameGenPredict && m.moved > o.moved)
             line += std::format(", {:.0f} % du mouvement du jeu bien deviné",
                 100.0 * std::max(0.0, 1.0 - (m.missed - o.missed) / (m.moved - o.moved)));
+        if (const uint64_t twice = m.doubles.all - o.doubles.all)
+            line += std::format(", {} images coup sur coup (dont {} où seul un détail change, {} coupées en deux)", twice,
+                m.doubles.details - o.doubles.details, m.doubles.parts - o.doubles.parts);
         if (doubling_) line += ", carte à 30 images/s doublée";
         if (m.fast > o.fast) line += std::format(", dont {} en caméra très rapide (RIFE en demi-taille)", m.fast - o.fast);
     }

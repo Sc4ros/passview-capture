@@ -71,6 +71,9 @@ static_assert(sizeof(RifeParams) == 48);
 // "Fluidité : Prédiction": the newest picture has been on screen this many capture frames (a quarter of a second)
 // without a new one: the game stopped there (a pause, a loading), the picture itself is shown again.
 constexpr int kPredictSettle = 15;
+// A picture in which less than this share of the blocks changed, right after one that changed at least ten times as
+// much: only a detail of the game's display did (see FrameGen::Doubles).
+constexpr float kDetailShare = 0.02f;
 
 uint32_t DivUp(uint32_t a, uint32_t b) { return (a + b - 1) / b; }
 
@@ -586,7 +589,22 @@ FrameGen::Output FrameGen::ProcessFrame(ID3D11Texture2D* frame, ID3D11ShaderReso
     // pending_ then holds the picture before it)?
     const int latest = smooth_ ? newest_ : predict_ || pending_ < 0 ? prev_ : pending_;
     const float change = latest >= 0 && signature.Valid() ? PictureChange(signature, slots_[latest].signature) : 1e6f;
-    const bool duplicate = cadence_.IsCopy(change);
+    bool duplicate = cadence_.IsCopy(change);
+    if (!duplicate && latest >= 0 && cadence_.Active()) {
+        const ChangedArea area = WhereChanged(signature, slots_[latest].signature);
+        if (timing.seq == slots_[latest].timing.seq + 1) { // right after another new picture
+            ++doubles_.all;
+            // A blinking icon or a counter, drawn at 60 images/s over a game at 30: the scene itself is the same, and
+            // counting it as a game picture would leave the next frames without generated ones.
+            if (area.share < kDetailShare && area.share < changedShare_ * 0.1f) {
+                duplicate = true;
+                ++doubles_.details;
+            } else if (area.rows < area.allRows * 9 / 10 && (area.firstRow == 0 || area.firstRow + area.rows == area.allRows)) {
+                ++doubles_.parts;
+            }
+        }
+        if (!duplicate) changedShare_ = area.share;
+    }
     frameId_ = duplicate && latest >= 0 ? slots_[latest].id : 0;
     if (duplicate) copyChangeMax_ = std::max(copyChangeMax_, change);
     else newChangeMin_ = std::min(newChangeMin_, change);

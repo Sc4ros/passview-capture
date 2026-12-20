@@ -149,6 +149,13 @@ public:
     // The card sends compressed pictures: two copies of a picture may differ a little (see Cadence).
     void SetCompressedSource(bool compressed) { cadence_.SetMinLimit(compressed ? Cadence::kMaxLimit : Cadence::kMinLimitRaw); }
     float CopyChangeMax() const { return copyChangeMax_; } // how much copies differ, at most (since the last switch)
+    // Pictures that came right after another new one while generating (for the log): where they changed.
+    struct Doubles {
+        uint64_t all = 0;     // all of them
+        uint64_t details = 0; // ...only a detail changed (the game's display, at its own pace): taken for copies
+        uint64_t parts = 0;   // ...only the top or the bottom of the picture (the console sent two half pictures)
+    };
+    const Doubles& DoublePictures() const { return doubles_; }
     uint64_t Starts() const { return starts_; } // how many times generation switched on
 
     // For the test tool: the RIFE in-between of two frames (waits for the engine), at moment t (0 = a,
@@ -320,6 +327,8 @@ private:
     uint64_t held_ = 0;
     Cadence cadence_;  // spots the copies, decides when to generate
     uint64_t starts_ = 0;
+    Doubles doubles_;
+    float changedShare_ = 0; // how much of the picture the last new one changed
     // Copies and new pictures since generation last switched (for the log): how much they changed.
     float copyChangeMax_ = 0, newChangeMin_ = 1e6f;
     uint64_t generated_ = 0;

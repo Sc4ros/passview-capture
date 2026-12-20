@@ -87,6 +87,7 @@ private:
         uint64_t fgFrames = 0, fgActive = 0, screenCount = 0, fast = 0, held = 0;
         double screenSumMs = 0;
         double moved = 0, missed = 0; // FrameGen::PredictMoved / PredictMissed
+        FrameGen::Doubles doubles;
     } minuteLog_;
     uint64_t fgFrames_ = 0, fgActiveFrames_ = 0; // frames seen with generated frames on, and while they were made
 
