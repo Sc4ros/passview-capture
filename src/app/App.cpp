@@ -947,8 +947,12 @@ void App::Tick(bool force)
         // screen is ready first, RIFE starts after Present, as without VSync).
         const bool slotWasFree = renderer_.WaitForFrameSlot(0);
         slotReady = slotWasFree;
-        if (!slotWasFree && newFrame && submitted && !inBetweenDue && (repeat ? CatchUpDue() : CatchUpForced())) {
-            skipPresent = true; // VSync catch-up, as above (an in-between due is never skipped)
+        // VSync catch-up, as above. An in-between due is never skipped, but a prediction is: the real picture then
+        // stays for one more refresh, as without generated frames, and the next ones no longer wait. (With the
+        // prediction no frame repeats another: all of them would wait until the catch-up is forced, 3.5 s.)
+        const bool optional = inBetweenDue ? settings_.frameGenPredict : repeat;
+        if (!slotWasFree && newFrame && submitted && (optional ? CatchUpDue() : !inBetweenDue && CatchUpForced())) {
+            skipPresent = true;
         } else {
             const int64_t giveUp = time::Now() + time::FromMs(100);
             while (!slotReady) {
