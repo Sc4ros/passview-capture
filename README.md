@@ -198,7 +198,10 @@ elle, l'onglet Fluidité l'indique et les images passent telles quelles. Si une 
   s'affiche dès qu'elle arrive, et l'image d'après est devinée : PassView pousse l'image un peu plus
   loin le long du mouvement que l'IA vient de mesurer. Le décor est poussé à part de ce qui est
   devant lui (personnage, arme, voiture) et de l'affichage du jeu, pour que leurs contours restent
-  nets ; au bord de l'écran, là où le décor entre, l'image s'étire un peu au lieu de baver. Quand le
+  nets ; au bord de l'écran, là où le décor entre, l'image s'étire un peu au lieu de baver. Cartes,
+  textes et compteurs sont mémorisés d'une image à l'autre et restent en place, lettres comprises
+  (voir le schéma plus bas) : sur une partie enregistrée, la mini-carte reste intacte sur 349 images
+  devinées sur 350, et moins de 4 % des lettres d'un HUD transparent bougent. Quand le
   mouvement tourne, s'inverse ou s'arrête presque, la vraie image reste. C'est plus fluide que sans
   images générées, mais moins que *Normale* : l'image suivante est devinée, pas calculée entre deux
   vraies images. Mesuré sur 20 moments d'enregistrements de jeu à 60 images/s (joués à la souris),
@@ -225,6 +228,19 @@ elle, l'onglet Fluidité l'indique et les images passent telles quelles. Si une 
   flux, sans importance pour un stream).
 - L'overlay F3 indique si la génération est active, combien d'images ont été calculées et le temps
   de calcul de RIFE.
+
+#### Comment marche la Prédiction
+
+<p align="center"><img src="docs/images/prediction-fr.svg" width="860" alt="Schéma : l'image B part à
+l'écran tout de suite ; l'image suivante est devinée en trois couches : le décor glisse, ce qui est devant
+glisse à part, l'affichage du jeu reste en place"></p>
+
+- Chaque image du jeu part à l'écran **dès qu'elle arrive**. Pendant qu'elle s'affiche, l'IA mesure le
+  mouvement depuis l'image d'avant, et PassView en déduit l'image suivante.
+- Le décor glisse, ce qui est devant glisse à part, et **l'affichage du jeu ne bouge pas**. Cet
+  affichage (carte, textes, viseur), PassView l'apprend tout seul en quelques dixièmes de seconde :
+  c'est ce qui reste au même endroit pendant que le décor défile, même quand on voit le décor à travers.
+- S'il se trompe (un virage brusque), c'est pour une image seulement : la vraie arrive juste après.
 
 ### Dépannage
 
@@ -368,6 +384,9 @@ not ready in time is replaced by the real one (never a wait).
   motion the network just measured. The scenery is pushed apart from what stands in front of it (a
   character, a weapon, a car) and from the game's display, so that their outlines stay sharp; at the
   screen's edge, where new scenery comes in, the picture is drawn out a little rather than smeared.
+  Maps, text and counters are remembered from one picture to the next and stay in place, letters
+  included (see the drawing below): on a recorded game, the mini-map stays whole in 349 guessed frames
+  out of 350, and less than 4 % of a see-through HUD's letters move.
   Where the motion turns, reverses or nearly stops, the real picture stays. It is smoother than no
   generated frames, but less than *Normale*: the next picture is guessed, not computed between two
   real ones. Measured on 20 moments of 60 fps game recordings (played with a mouse), never used to
@@ -396,6 +415,19 @@ not ready in time is replaced by the real one (never a wait).
   or record at a smooth 60 fps, pick the **Stream** mode, or turn on **Settings › OBS › "Images générées dans
   la caméra"**:
   OBS then gets exactly what you see (33 ms of delay on the feed).
+
+#### How Prediction works
+
+<p align="center"><img src="docs/images/prediction-en.svg" width="860" alt="Drawing: picture B goes on
+screen at once; the next frame is guessed in three layers: the scenery slides, what stands in front slides
+on its own, the game's display stays in place"></p>
+
+- Each game picture goes on screen **the moment it arrives**. While it is shown, the AI measures the
+  motion since the picture before, and PassView works out the next frame from it.
+- The scenery slides, what stands in front slides on its own, and **the game's display stays put**.
+  PassView learns that display by itself within a few tenths of a second: it is what stays at the same
+  place while the scenery scrolls by, even when the scenery shows through it.
+- When it guesses wrong (a sudden turn), it is for one frame only: the real picture comes right after.
 
 ### OBS guide
 
@@ -484,6 +516,11 @@ picture: `fgtest <background.jpg> <cut.jpg> <output folder> [w=1920 h=1080 speed
   capture frame to finish. A per-pixel "still overlay" score (unchanged pixel with detail while the
   scene around it changes or RIFE moves it, kept across pictures, reset on change) keeps text and
   HUD in place and stops scene pixels from sampling them.
+- **Prediction**: RIFE at 640 × 360 gives the motion between the two newest pictures; a CPU pass sorts
+  it into the camera's motion and what stands in front, and compute shaders push the newest picture
+  half a step further, layer by layer. Two long averages find the game's display: what a pixel has
+  more than its surroundings (the scenery averages out, letters stay), and whether a place is better
+  explained in place than moved with the scenery (maps). It then stays in place, to the pixel.
 - **Audio**: WASAPI shared mode, event-driven capture → render, queue capped at 40 ms.
 
 ## Licence

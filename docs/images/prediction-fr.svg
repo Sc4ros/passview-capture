@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="392" viewBox="0 0 980 392" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#D9D1FF"/><stop offset="1" stop-color="#F6F3FF"/></linearGradient>
+<marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#7C5CFF"/></marker></defs>
+<rect x="1" y="1" width="978" height="390" rx="18" fill="#FAF9FF" stroke="#E2DCFF" stroke-width="2"/>
+<rect x="28" y="26" width="6" height="24" rx="3" fill="#7C5CFF"/>
+<text x="44" y="45" font-size="21" font-weight="700" fill="#0F1117">Fluidité Prédiction : l'image d'après, sans attendre</text>
+<clipPath id="ca"><rect x="28" y="84" width="196" height="110" rx="9"/></clipPath>
+<g clip-path="url(#ca)">
+<rect x="28" y="84" width="196" height="110" fill="url(#sky)"/>
+<circle cx="180.88" cy="114.80000000000001" r="9.9" fill="#FFE7A8"/>
+<rect x="-13.2" y="112.9" width="29.4" height="43.7" rx="2" fill="#9C8BF0"/>
+<rect x="-7.3" y="118.4" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="-7.3" y="131.6" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="-7.3" y="144.8" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="28.0" y="123.6" width="29.4" height="33.0" rx="2" fill="#9C8BF0"/>
+<rect x="33.9" y="129.1" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="33.9" y="142.3" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="69.2" y="116.5" width="29.4" height="40.1" rx="2" fill="#9C8BF0"/>
+<rect x="75.0" y="122.0" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="75.0" y="135.2" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="75.0" y="148.4" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="110.3" y="109.3" width="29.4" height="47.3" rx="2" fill="#9C8BF0"/>
+<rect x="116.2" y="114.8" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="116.2" y="128.0" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="116.2" y="141.2" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="151.5" y="120.0" width="29.4" height="36.6" rx="2" fill="#9C8BF0"/>
+<rect x="157.4" y="125.5" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="157.4" y="138.7" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="192.6" y="112.9" width="29.4" height="43.7" rx="2" fill="#9C8BF0"/>
+<rect x="198.5" y="118.4" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="198.5" y="131.6" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="198.5" y="144.8" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="233.8" y="123.6" width="29.4" height="33.0" rx="2" fill="#9C8BF0"/>
+<rect x="239.7" y="129.1" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="239.7" y="142.3" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<path d="M-12.0 194 L67.2 152.2 L118.2 169.8 L173.0 147.8 L243.6 172.0 L284 194 Z" fill="#5B47C7"/>
+<circle cx="126.0" cy="135.7" r="8.25" fill="#0F1117"/>
+<rect x="115.0" y="144.5" width="22.0" height="33.0" rx="7.7" fill="#0F1117"/>
+<rect x="34" y="156.0" width="46.2" height="33.0" rx="3" fill="#FFFFFF" opacity=".85"/>
+<path d="M34 175.3 H80.2 M63.7 156.0 V189" stroke="#7C5CFF" stroke-width="2.4" fill="none" opacity=".75"/>
+<path d="M57.1 167.6 l4 9 l-4 -2.5 l-4 2.5 Z" fill="#0F1117"/>
+<rect x="163.0" y="91" width="55.0" height="5" rx="2.5" fill="#FFFFFF"/>
+<rect x="178.4" y="100" width="39.6" height="5" rx="2.5" fill="#FFFFFF"/>
+</g>
+<rect x="28" y="84" width="196" height="110" rx="9" fill="none" stroke="#C9C0FF" stroke-width="1.5"/>
+<text x="28" y="77" font-size="13" font-weight="600" fill="#5A5F73">Image A</text>
+<clipPath id="cb"><rect x="28" y="236" width="196" height="110" rx="9"/></clipPath>
+<g clip-path="url(#cb)">
+<rect x="28" y="236" width="196" height="110" fill="url(#sky)"/>
+<circle cx="174.28" cy="266.8" r="9.9" fill="#FFE7A8"/>
+<rect x="-35.2" y="264.9" width="29.4" height="43.7" rx="2" fill="#9C8BF0"/>
+<rect x="-29.3" y="270.4" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="-29.3" y="283.6" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="-29.3" y="296.8" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="6.0" y="275.6" width="29.4" height="33.0" rx="2" fill="#9C8BF0"/>
+<rect x="11.9" y="281.1" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="11.9" y="294.3" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="47.2" y="268.5" width="29.4" height="40.1" rx="2" fill="#9C8BF0"/>
+<rect x="53.0" y="274.0" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="53.0" y="287.2" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="53.0" y="300.4" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="88.3" y="261.3" width="29.4" height="47.3" rx="2" fill="#9C8BF0"/>
+<rect x="94.2" y="266.8" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="94.2" y="280.0" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="94.2" y="293.2" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="129.5" y="272.0" width="29.4" height="36.6" rx="2" fill="#9C8BF0"/>
+<rect x="135.4" y="277.5" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="135.4" y="290.7" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="170.6" y="264.9" width="29.4" height="43.7" rx="2" fill="#9C8BF0"/>
+<rect x="176.5" y="270.4" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="176.5" y="283.6" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="176.5" y="296.8" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="211.8" y="275.6" width="29.4" height="33.0" rx="2" fill="#9C8BF0"/>
+<rect x="217.7" y="281.1" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<rect x="217.7" y="294.3" width="17.6" height="3.9" fill="#E9E4FF" opacity=".8"/>
+<path d="M-42.8 346 L36.4 304.2 L87.4 321.8 L142.2 299.8 L212.8 324.0 L284 346 Z" fill="#5B47C7"/>
+<circle cx="129.0" cy="287.7" r="8.25" fill="#0F1117"/>
+<rect x="118.0" y="296.5" width="22.0" height="33.0" rx="7.7" fill="#0F1117"/>
+<rect x="34" y="308.0" width="46.2" height="33.0" rx="3" fill="#FFFFFF" opacity=".85"/>
+<path d="M34 327.3 H80.2 M63.7 308.0 V341" stroke="#7C5CFF" stroke-width="2.4" fill="none" opacity=".75"/>
+<path d="M57.1 319.6 l4 9 l-4 -2.5 l-4 2.5 Z" fill="#0F1117"/>
+<rect x="163.0" y="243" width="55.0" height="5" rx="2.5" fill="#FFFFFF"/>
+<rect x="178.4" y="252" width="39.6" height="5" rx="2.5" fill="#FFFFFF"/>
+</g>
+<rect x="28" y="236" width="196" height="110" rx="9" fill="none" stroke="#C9C0FF" stroke-width="1.5"/>
+<text x="28" y="229" font-size="13" font-weight="600" fill="#5A5F73">Image B · <tspan fill="#7C5CFF">à l'écran tout de suite</tspan></text>
+<path d="M126 200 L126 226" stroke="#7C5CFF" stroke-width="2.5" marker-end="url(#arr)"/>
+<path d="M238 292 C 262 292, 262 224, 286 224" stroke="#7C5CFF" stroke-width="2.5" fill="none" marker-end="url(#arr)"/>
+<text x="292" y="80" font-size="13" fill="#5A5F73">L'IA mesure le mouvement de A à B, puis PassView pousse B en trois couches :</text>
+<rect x="292" y="92" width="392" height="72" rx="14" fill="#7C5CFF" stroke="#7C5CFF" stroke-width="0"/>
+<text x="312" y="122" font-size="16" font-weight="700" fill="#FFFFFF">Décor</text>
+<text x="312" y="144" font-size="13" fill="#FFFFFF" opacity=".9">glisse le long du mouvement</text>
+<text x="662" y="136" font-size="22" font-weight="700" fill="#FFFFFF" text-anchor="end" opacity=".9">→ →</text>
+<rect x="292" y="178" width="392" height="72" rx="14" fill="#0F1117" stroke="#7C5CFF" stroke-width="0"/>
+<text x="312" y="208" font-size="16" font-weight="700" fill="#FFFFFF">Ce qui est devant</text>
+<text x="312" y="230" font-size="13" fill="#FFFFFF" opacity=".9">glisse à part, contours nets</text>
+<text x="662" y="222" font-size="22" font-weight="700" fill="#FFFFFF" text-anchor="end" opacity=".9">→</text>
+<rect x="292" y="264" width="392" height="72" rx="14" fill="#FFFFFF" stroke="#7C5CFF" stroke-width="2"/>
+<text x="312" y="294" font-size="16" font-weight="700" fill="#0F1117">Affichage du jeu</text>
+<text x="312" y="316" font-size="13" fill="#0F1117" opacity=".9">carte, textes : reste en place, appris tout seul</text>
+<g transform="translate(638,282)"><rect x="0" y="12" width="24" height="18" rx="4" fill="#7C5CFF"/><path d="M5 12 V7 a7 7 0 0 1 14 0 V12" stroke="#7C5CFF" stroke-width="3" fill="none"/></g>
+<path d="M692 210 L728 210" stroke="#7C5CFF" stroke-width="2.5" marker-end="url(#arr)"/>
+<clipPath id="cp"><rect x="738" y="150" width="238" height="134" rx="9"/></clipPath>
+<g clip-path="url(#cp)">
+<rect x="738" y="150" width="238" height="134" fill="url(#sky)"/>
+<circle cx="913.74" cy="187.52" r="12.059999999999999" fill="#FFE7A8"/>
+<rect x="655.0" y="185.2" width="35.7" height="53.3" rx="2" fill="#9C8BF0"/>
+<rect x="662.2" y="191.9" width="21.4" height="4.7" fill="#E9E4FF" opacity=".8"/>
+<rect x="662.2" y="208.0" width="21.4" height="4.7" fill="#E9E4FF" opacity=".8"/>
+<rect x="662.2" y="224.0" width="21.4" height="4.7" fill="#E9E4FF" opacity=".8"/>
+<rect x="705.0" y="198.2" width="35.7" height="40.2" rx="2" fill="#9C8BF0"/>
+<rect x="712.1" y="204.9" width="21.4" height="4.7" fill="#E9E4FF" opacity=".8"/>
+<rect x="712.1" y="221.0" width="21.4" height="4.7" fill="#E9E4FF" opacity=".8"/>
+<rect x="755.0" y="189.5" width="35.7" height="48.9" rx="2" fill="#9C8BF0"/>
+<rect x="762.1" y="196.2" width="21.4" height="4.7" fill="#E9E4FF" opacity=".8"/>
+<rect x="762.1" y="212.3" width="21.4" height="4.7" fill="#E9E4FF" opacity=".8"/>
+<rect x="762.1" y="228.4" width="21.4" height="4.7" fill="#E9E4FF" opacity=".8"/>
+<rect x="805.0" y="180.8" width="35.7" height="57.6" rx="2" fill="#9C8BF0"/>
+<rect x="812.1" y="187.5" width="21.4" height="4.7" fill="#E9E4FF" opacity=".8"/>
+<rect x="812.1" y="203.6" width="21.4" height="4.7" fill="#E9E4FF" opacity=".8"/>
+<rect x="812.1" y="219.7" width="21.4" height="4.7" fill="#E9E4FF" opacity=".8"/>
+<rect x="854.9" y="193.9" width="35.7" height="44.6" rx="2" fill="#9C8BF0"/>
+<rect x="862.1" y="200.6" width="21.4" height="4.7" fill="#E9E4FF" opacity=".8"/>
+<rect x="862.1" y="216.7" width="21.4" height="4.7" fill="#E9E4FF" opacity=".8"/>
+<rect x="904.9" y="185.2" width="35.7" height="53.3" rx="2" fill="#9C8BF0"/>
+<rect x="912.1" y="191.9" width="21.4" height="4.7" fill="#E9E4FF" opacity=".8"/>
+<rect x="912.1" y="208.0" width="21.4" height="4.7" fill="#E9E4FF" opacity=".8"/>
+<rect x="912.1" y="224.0" width="21.4" height="4.7" fill="#E9E4FF" opacity=".8"/>
+<rect x="954.9" y="198.2" width="35.7" height="40.2" rx="2" fill="#9C8BF0"/>
+<rect x="962.0" y="204.9" width="21.4" height="4.7" fill="#E9E4FF" opacity=".8"/>
+<rect x="962.0" y="221.0" width="21.4" height="4.7" fill="#E9E4FF" opacity=".8"/>
+<path d="M651.8 284 L739.4 233.07999999999998 L801.3 254.52 L867.9 227.72 L953.6 257.2 L1036 284 Z" fill="#5B47C7"/>
+<circle cx="862.0" cy="212.98" r="10.049999999999999" fill="#0F1117"/>
+<rect x="848.6" y="223.7" width="26.8" height="40.199999999999996" rx="9.4" fill="#0F1117"/>
+<rect x="744" y="238.8" width="56.3" height="40.2" rx="3" fill="#FFFFFF" opacity=".85"/>
+<path d="M744 261.2 H800.3 M780.2 238.8 V279" stroke="#7C5CFF" stroke-width="2.4" fill="none" opacity=".75"/>
+<path d="M772.1 251.8 l4 9 l-4 -2.5 l-4 2.5 Z" fill="#0F1117"/>
+<rect x="903.0" y="157" width="67.0" height="5" rx="2.5" fill="#FFFFFF"/>
+<rect x="921.76" y="166" width="48.2" height="5" rx="2.5" fill="#FFFFFF"/>
+</g>
+<rect x="738" y="150" width="238" height="134" rx="9" fill="none" stroke="#C9C0FF" stroke-width="1.5"/>
+<text x="738" y="135" font-size="15" font-weight="700" fill="#0F1117">Image suivante</text><text x="738" y="306" font-size="13" fill="#5A5F73">devinée, un demi-pas plus loin</text>
+<rect x="28" y="358" width="924" height="1.5" fill="#E2DCFF"/><text x="490.0" y="379" font-size="13" fill="#5A5F73" text-anchor="middle">Délai ajouté : moins de 0,5 ms  ·  Si le mouvement change d'un coup, la vraie image reste</text></svg>
