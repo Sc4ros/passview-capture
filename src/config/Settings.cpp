@@ -89,7 +89,7 @@ Settings LoadSettings()
         Read(d, "sharpness", s.sharpness);
         if (!(s.sharpness >= 0.0f && s.sharpness <= 1.0f)) s.sharpness = 0.0f; // NaN or out of range: off
         Read(d, "showStats", s.showStats);
-        Read(d, "jpegCleanupOptIn", s.jpegCleanup);
+        Read(d, "jpegCleanupOn", s.jpegCleanup); // "jpegCleanupOptIn" (1.3.11-1.3.13, off by default): ignored
         Read(d, "frameGeneration", s.frameGen); // "frameGenerationMethod" (Rapide/Qualité IA) is gone: ignored
         std::string precision;
         Read(d, "frameGenerationPrecision", precision);
@@ -154,7 +154,7 @@ bool SaveSettings(const Settings& s)
         {"stretch", s.stretch},
         {"sharpness", s.sharpness},
         {"showStats", s.showStats},
-        {"jpegCleanupOptIn", s.jpegCleanup},
+        {"jpegCleanupOn", s.jpegCleanup},
         {"frameGeneration", s.frameGen},
         {"frameGenerationPrecision", s.frameGenHighPrecision ? "high" : "normal"},
         {"frameGenerationSmooth", s.frameGenSmooth},
