@@ -659,6 +659,78 @@ int PredictorMain(const wchar_t* dirW, bool warp)
     return 0;
 }
 
+// One capture frame through FrameGen, as PassView does it while it waits for the screen. Returns what goes on screen.
+std::vector<uint8_t> ShowFrame(Gpu& gpu, pv::FrameGen& fg, const std::vector<uint8_t>& pic, const pv::FrameSignature& sig,
+    const pv::FrameTiming& t, pv::FrameGen::Output& out)
+{
+    gpu.Upload(pic);
+    out = fg.Process(gpu.frame.Get(), gpu.frameSrv.Get(), W, H, sig, t);
+    if (out.inBetweenDue) {
+        for (int i = 0; i < 100 && !fg.TryFlush(); ++i) Sleep(1);
+        out = fg.FinishInBetween(gpu.frameSrv.Get(), t, 2000.0);
+    }
+    auto shown = gpu.Read(out.srv);
+    fg.AfterPresent();
+    return shown;
+}
+
+// fgtest play <dir>: "Fluidité : Prédiction" with the real RIFE on a run of real game pictures at 30 images/s, each sent
+// twice: dir\\p00.ppm, p01.ppm... They are played backwards first (generation takes a few pictures to start), then
+// forwards: writes each prediction to o01.ppm, o02.ppm... and compares it with t01.ppm... (the true pictures at that moment).
+int PlayMain(const wchar_t* dirW)
+{
+    char dir[MAX_PATH];
+    WideCharToMultiByte(CP_UTF8, 0, dirW, -1, dir, MAX_PATH, nullptr, nullptr);
+    const auto name = [&](char kind, int i) { return std::format("{}\\{}{:02}.ppm", dir, kind, i); };
+    std::vector<std::vector<uint8_t>> pics;
+    int w = 0, h = 0;
+    for (std::vector<uint8_t> p; LoadPpm(name('p', int(pics.size())), p, w, h); pics.push_back(p)) {
+        if (!pics.empty() && (w != W || h != H)) return 1;
+        W = w;
+        H = h;
+    }
+    const int n = int(pics.size());
+    if (n < 8) {
+        std::printf("il faut au moins 8 images\n");
+        return 1;
+    }
+    Gpu gpu;
+    pv::FrameGen fg;
+    pv::RifeEngine rife;
+    if (!gpu.Init() || !fg.Init(gpu.dev.Get(), gpu.ctx.Get()) || !StartRife(rife)) return 1;
+    fg.SetRife(&rife);
+    fg.SetPredict(true);
+    fg.SetDeferredStore(true);
+    fg.SetPacedByDisplay(true);
+    uint64_t seq = 100;
+    double sumP = 0, sumH = 0;
+    int shownCount = 0, missing = 0;
+    for (int i = 1 - n; i < n; ++i) {
+        const auto& pic = pics[std::abs(i)];
+        const auto sig = Signature(pic);
+        for (int f = 0; f < 2; ++f) {
+            pv::FrameTiming t;
+            t.seq = ++seq;
+            t.tArrival = int64_t(seq);
+            pv::FrameGen::Output out;
+            const auto shown = ShowFrame(gpu, fg, pic, sig, t, out);
+            if (!f || i < 1) continue;
+            SavePpm(name('o', i), shown);
+            missing += !out.generated;
+            std::vector<uint8_t> truth;
+            if (!LoadPpm(name('t', i), truth, w, h) || w != W || h != H) continue;
+            const double p = Psnr(shown, truth), held = Psnr(pic, truth);
+            std::printf("image %2d : %s, prediction %.2f dB, image tenue %.2f dB\n", i, out.generated ? "generee" : "PAS GENEREE", p, held);
+            sumP += p;
+            sumH += held;
+            ++shownCount;
+        }
+    }
+    std::printf("moyenne : prediction %.2f dB, image tenue %.2f dB, %d non generee(s), RIFE en retard %llu\n", sumP / std::max(1, shownCount),
+        sumH / std::max(1, shownCount), missing, static_cast<unsigned long long>(fg.RifeLate()));
+    return missing ? 1 : 0;
+}
+
 // fgtest predictseq <background.jpg>: "Fluidité : Prédiction" on a made-up game, capture frame by capture frame, as
 // PassView sees it: a steady camera, a late game picture, two pictures in a row, a stop (a pause menu), then the
 // camera again. Checks what each frame shows; returns 1 when something is not as it should be. paced=0: without
@@ -709,17 +781,11 @@ int PredictSeqMain(const wchar_t* bgPath, bool paced)
         const auto half = Render(bg, bg, pos + 0.5f, 1e9f);
         std::string line;
         for (int f = 0; f < game[k].frames; ++f) {
-            gpu.Upload(pic);
             pv::FrameTiming t;
             t.seq = ++seq;
             t.tArrival = int64_t(k) + 1;
-            auto out = fg.Process(gpu.frame.Get(), gpu.frameSrv.Get(), W, H, sig, t);
-            if (out.inBetweenDue) {
-                for (int i = 0; i < 100 && !fg.TryFlush(); ++i) Sleep(1);
-                out = fg.FinishInBetween(gpu.frameSrv.Get(), t, 2000.0);
-            }
-            const auto shown = gpu.Read(out.srv);
-            fg.AfterPresent();
+            pv::FrameGen::Output out;
+            const auto shown = ShowFrame(gpu, fg, pic, sig, t, out);
             const bool real = shown == pic;
             line += out.generated ? "P" : real ? "R" : "=";
             const std::string where = std::string(game[k].what) + ", image " + std::to_string(k) + ", trame " + std::to_string(f);
@@ -749,9 +815,11 @@ int PredictSeqMain(const wchar_t* bgPath, bool paced)
     }
     std::printf("\n  Camera reguliere : prediction %.2f dB, image tenue %.2f dB\n", sumP / std::max(1, nP), sumH / std::max(1, nP));
     std::printf("  Texte fixe : %.2f dB, HUD : %.2f dB\n", sumText / std::max(1, nText), sumHud / std::max(1, nText));
-    std::printf("  Mouvement bien devine : %.0f %%, images restees une fois de plus : %llu, RIFE en retard : %llu\n",
+    std::printf("  Mouvement bien devine : %.0f %%, images restees une fois de plus : %llu, RIFE en retard ou refuse : %llu "
+                "(resultats abimes : %llu)\n",
         fg.PredictMoved() > 0 ? 100.0 * (1.0 - fg.PredictMissed() / fg.PredictMoved()) : 0.0,
-        static_cast<unsigned long long>(fg.Held()), static_cast<unsigned long long>(fg.RifeLate()));
+        static_cast<unsigned long long>(fg.Held()), static_cast<unsigned long long>(fg.RifeLate()),
+        static_cast<unsigned long long>(rife.InvalidResults()));
     std::printf(bad ? "%d ERREUR(S)\n" : "tout est correct\n", bad);
     return bad ? 1 : 0;
 }
@@ -1898,6 +1966,7 @@ int wmain(int argc, wchar_t** argv)
     if (argc >= 2 && !wcscmp(argv[1], L"doubles")) return DoublesMain();
     if (argc >= 3 && !wcscmp(argv[1], L"layers")) return LayersMain(argv[2]);
     if (argc >= 3 && !wcscmp(argv[1], L"predictor")) return PredictorMain(argv[2], argc >= 4 && !wcscmp(argv[3], L"warp=1"));
+    if (argc >= 3 && !wcscmp(argv[1], L"play")) return PlayMain(argv[2]);
     if (argc >= 3 && !wcscmp(argv[1], L"predictseq")) return PredictSeqMain(argv[2], argc < 4 || wcscmp(argv[3], L"paced=0"));
     if (argc >= 3 && !wcscmp(argv[1], L"flows")) return FlowsMain(argv[2], argc >= 4 && !wcsncmp(argv[3], L"t=", 2) ? static_cast<float>(_wtof(argv[3] + 2)) : 1.0f);
     if (argc >= 3 && !wcscmp(argv[1], L"pair")) return PairMain(argv[2]);
