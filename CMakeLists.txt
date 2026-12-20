@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(PassView
-    VERSION 1.3.13
+    VERSION 1.3.14
     DESCRIPTION "Zero-latency capture card viewer & virtual camera for Windows"
     HOMEPAGE_URL "https://github.com/Sc4ros/passview-capture"
     LANGUAGES CXX)
