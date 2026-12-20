@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "CSPredictCut.h"
 #include "CSPredictDisplay.h"
 #include "CSPredictDisplayGrow.h"
 #include "CSPredictDisplayShrink.h"
@@ -56,6 +57,7 @@ bool Predictor::Init(ID3D11Device* device, ID3D11DeviceContext* context)
         make(DisplayGrow, g_CSPredictDisplayGrow, sizeof g_CSPredictDisplayGrow) &&
         make(DisplayShrink, g_CSPredictDisplayShrink, sizeof g_CSPredictDisplayShrink) &&
         make(Strokes, g_CSPredictStrokes, sizeof g_CSPredictStrokes) && make(Fixed, g_CSPredictFixed, sizeof g_CSPredictFixed) &&
+        make(Cut, g_CSPredictCut, sizeof g_CSPredictCut) &&
         make(Front, g_CSPredictFront, sizeof g_CSPredictFront) && make(HandOn, g_CSPredictHandOn, sizeof g_CSPredictHandOn) &&
         make(Mask, g_CSPredictMask, sizeof g_CSPredictMask) && make(Outline, g_CSPredictOutline, sizeof g_CSPredictOutline) &&
         make(Shorten, g_CSPredictShorten, sizeof g_CSPredictShorten) &&
@@ -77,7 +79,7 @@ void Predictor::Release()
         small_[i] = evidence_[i] = mask_[i] = short_[i] = overlay_[i] = motion_[i] = Texture{};
         past_[i] = panels_[i] = display_[i] = Texture{};
     }
-    outline_ = flow_ = scene_ = sceneGrid_ = frontGrid_ = tiny_ = letters_ = letterCells_ = strokes_ = fixed_ = Texture{};
+    outline_ = flow_ = scene_ = sceneGrid_ = frontGrid_ = tiny_ = letters_ = letterCells_ = strokes_ = fixed_ = cutCells_ = cut_ = Texture{};
     width_ = height_ = smallW_ = smallH_ = failedW_ = failedH_ = 0;
     lowW_ = lowH_ = padW_ = padH_ = 0;
     cols_ = rows_ = 0;
@@ -136,7 +138,8 @@ bool Predictor::EnsureSize(uint32_t width, uint32_t height)
     }
     if (!Make(outline_, width, height, DXGI_FORMAT_R8_UNORM, true) || !Make(strokes_, width, height, DXGI_FORMAT_R8_UNORM, true) ||
         !Make(fixed_, width, height, DXGI_FORMAT_R16G16_FLOAT, true) || !Make(letters_, smallW_, smallH_, DXGI_FORMAT_R8_UNORM, true) ||
-        !Make(letterCells_, cellsW_, cellsH_, DXGI_FORMAT_R8_UNORM, true) || !Make(tiny_, cellsW_, cellsH_, DXGI_FORMAT_R8G8B8A8_UNORM, true))
+        !Make(letterCells_, cellsW_, cellsH_, DXGI_FORMAT_R8_UNORM, true) ||
+        !Make(cutCells_, cellsW_, cellsH_, DXGI_FORMAT_R16G16_FLOAT, true) || !Make(cut_, 1, 1, DXGI_FORMAT_R16_FLOAT, true) || !Make(tiny_, cellsW_, cellsH_, DXGI_FORMAT_R8G8B8A8_UNORM, true))
         return false;
     width_ = width;
     height_ = height;
@@ -263,7 +266,8 @@ bool Predictor::SetMotion(ID3D11ShaderResourceView* a, ID3D11ShaderResourceView*
     Run(Letters, {{4, smallB}, {6, scene}, {16, past_[past].srv.Get()}, {17, tiny_.srv.Get()}},
         {{1, letters_.uav.Get()}, {3, past_[pastNow_].uav.Get()}}, smallW_, smallH_);
     Run(Panels, {{3, smallA}, {4, smallB}, {6, scene}, {8, front}, {18, letters_.srv.Get()}, {19, panels_[past].srv.Get()}},
-        {{1, letterCells_.uav.Get()}, {3, panels_[pastNow_].uav.Get()}}, cellsW_, cellsH_);
+        {{1, letterCells_.uav.Get()}, {3, panels_[pastNow_].uav.Get()}, {4, cutCells_.uav.Get()}}, cellsW_, cellsH_);
+    Run(Cut, {{23, cutCells_.srv.Get()}}, {{1, cut_.uav.Get()}}, 8, 8); // one group of 16x16
     Run(Display, {{19, panels_[pastNow_].srv.Get()}, {20, letterCells_.srv.Get()}}, {{2, display_[0].uav.Get()}}, cellsW_, cellsH_);
     Run(DisplayGrow, {{15, display_[0].srv.Get()}}, {{2, display_[1].uav.Get()}}, cellsW_, cellsH_);
     Run(DisplayShrink, {{15, display_[1].srv.Get()}}, {{2, display_[0].uav.Get()}}, cellsW_, cellsH_);
@@ -295,7 +299,7 @@ void Predictor::Draw(ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b, f
     Run(Shorten, {{6, scene}, {8, front}, {11, mask_[maskNow_].srv.Get()}}, {{4, short_[0].uav.Get()}}, smallW_, smallH_);
     Run(ShortenSmooth, {{14, short_[0].srv.Get()}}, {{4, short_[1].uav.Get()}}, smallW_, smallH_);
     Run(Paint, {{0, a}, {1, b}, {6, scene}, {8, front}, {22, fixed_.srv.Get()}, {12, mask_[1 - maskNow_].srv.Get()}, {13, outline_.srv.Get()},
-                   {14, short_[1].srv.Get()}, {15, display_[0].srv.Get()}},
+                   {14, short_[1].srv.Get()}, {15, display_[0].srv.Get()}, {24, cut_.srv.Get()}},
         {{0, out}}, width_, height_);
 }
 

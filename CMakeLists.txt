@@ -61,7 +61,7 @@ passview_compile_shaders(
     OUTPUT_DIR "${PASSVIEW_SHADER_DIR}"
     INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src/render/SampleSharp.hlsli"
     ENTRIES  CSPredictTiny:cs_5_0 CSPredictLetters:cs_5_0 CSPredictPanels:cs_5_0 CSPredictDisplay:cs_5_0 CSPredictDisplayGrow:cs_5_0
-             CSPredictDisplayShrink:cs_5_0 CSPredictStrokes:cs_5_0 CSPredictFixed:cs_5_0
+             CSPredictDisplayShrink:cs_5_0 CSPredictStrokes:cs_5_0 CSPredictFixed:cs_5_0 CSPredictCut:cs_5_0
              CSPredictSmall:cs_5_0 CSPredictMotionX:cs_5_0 CSPredictMotionY:cs_5_0 CSPredictOverlay:cs_5_0 CSPredictFront:cs_5_0
              CSPredictHandOn:cs_5_0 CSPredictMask:cs_5_0 CSPredictOutline:cs_5_0 CSPredictShorten:cs_5_0
              CSPredictShortenSmooth:cs_5_0 CSPredictDraw:cs_5_0

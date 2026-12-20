@@ -40,6 +40,7 @@ public:
     ID3D11ShaderResourceView* DisplayForTest() const { return display_[0].srv.Get(); } // the game's display (RG16F, cells)
     ID3D11ShaderResourceView* FixedForTest() const { return fixed_.srv.Get(); }        // ...to the pixel (RG16F, the picture's size)
     ID3D11ShaderResourceView* PanelsForTest() const { return panels_[pastNow_].srv.Get(); } // its averages (RGBA16F, cells)
+    ID3D11ShaderResourceView* CutForTest() const { return cut_.srv.Get(); } // how new the scene is (R16F, 1x1)
 
 private:
     struct Texture {
@@ -58,8 +59,8 @@ private:
     };
     static_assert(sizeof(Params) == 96);
     enum Shader {
-        Small, Tiny, MotionX, MotionY, Letters, Panels, Display, DisplayGrow, DisplayShrink, Strokes, Overlay, Fixed, Front, HandOn,
-        Mask, Outline, Shorten, ShortenSmooth, Paint, ShaderCount
+        Small, Tiny, MotionX, MotionY, Letters, Panels, Display, DisplayGrow, DisplayShrink, Strokes, Cut, Overlay, Fixed, Front,
+        HandOn, Mask, Outline, Shorten, ShortenSmooth, Paint, ShaderCount
     };
     struct In {
         UINT slot;
@@ -88,6 +89,7 @@ private:
     Texture small_[2], evidence_[2], mask_[2], short_[2], overlay_[2], outline_;
     uint32_t cellsW_ = 0, cellsH_ = 0; // the game's display, remembered (see CSPredictLetters)
     Texture tiny_, past_[2], letters_, letterCells_, panels_[2], display_[2], strokes_, fixed_;
+    Texture cutCells_, cut_; // a new scene (see CSPredictCut)
     uint32_t lowW_ = 0, lowH_ = 0, padW_ = 0, padH_ = 0; // RIFE's work size, its planes
     int cols_ = 0, rows_ = 0;                            // SceneLayers' grid
     Texture flow_, motion_[2], scene_, sceneGrid_, frontGrid_;

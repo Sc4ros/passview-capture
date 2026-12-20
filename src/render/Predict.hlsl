@@ -20,7 +20,7 @@
 // stay at the same place for seconds, and one pair of pictures is often not enough to tell them from the scenery.
 //
 // Once per picture: CSPredictSmall, Tiny. Once per pair: CSPredictMotionX, MotionY, Letters, Panels, Display, DisplayGrow,
-// DisplayShrink, Strokes, Overlay, Fixed, Front, HandOn (4 times), Mask, Outline. Then for each frame to show: CSPredictShorten,
+// DisplayShrink, Strokes, Cut, Overlay, Fixed, Front, HandOn (4 times), Mask, Outline. Then for each frame to show: CSPredictShorten,
 // ShortenSmooth, Draw.
 
 cbuffer PredictParams : register(b0)
@@ -69,6 +69,8 @@ Texture2D<float4> Panels : register(t19);    // CSPredictPanels' averages (cells
 Texture2D<float> LetterCells : register(t20); // Letters, one value per cell
 Texture2D<float> Strokes : register(t21);    // the letters themselves, at the picture's size
 Texture2D<float2> Fixed : register(t22);     // what stays in place to the pixel: Strokes with a margin (x), Overlay (y)
+Texture2D<float2> CutCells : register(t23);  // per cell: how far B is from A, in place or moved (x), and from itself a little apart (y)
+Texture2D<float> Cut : register(t24);        // 1x1: how much of B nothing in A explains (a new scene)
 
 RWTexture2D<unorm float4> PictureOut : register(u0);
 RWTexture2D<unorm float> LevelOut : register(u1);
@@ -240,7 +242,7 @@ void CSPredictPanels(uint3 id : SV_DispatchThreadID)
     const float2 s = (float2(id.xy) + 0.5) * kCell, p = s * SmallScale;
     const float2 scene = SceneMotion(p), front = FrontMotion(p);
     const int2 last = int2(SmallSize) - 1;
-    float inPlace = 0, withScene = 0, withFront = 0, apart = 0, letters = 0, between = 0;
+    float inPlace = 0, withScene = 0, withFront = 0, apart = 0, letters = 0, between = 0, detail = 0;
     [unroll] for (int j = -3; j <= 2; ++j) { // 12x12 small pixels, one in four
         [unroll] for (int i = -3; i <= 2; ++i) {
             const int3 at = int3(clamp(int2(s) + 2 * int2(i, j), int2(0, 0), last), 0);
@@ -258,6 +260,7 @@ void CSPredictPanels(uint3 id : SV_DispatchThreadID)
             withScene += w * Off(b, SmallA, q - scene / SmallScale);
             withFront += w * Off(b, SmallA, q - front / SmallScale);
             apart += w * Off(b, SmallB, q - scene / SmallScale);
+            detail += w * Off(b, SmallB, q + 2.0);
             between += w;
         }
     }
@@ -276,6 +279,33 @@ void CSPredictPanels(uint3 id : SV_DispatchThreadID)
     ValuesOut[id.xy] = past + tells * float4(float2(still, 1.0) - past.xy, edge * (float2(held, 1.0) - past.zw)) /
                                   float4(kPanelPairs, kPanelPairs, kPanelPairsLong, kPanelPairsLong);
     LevelOut[id.xy] = letters / 16.0;
+    ShortOut[id.xy] = float2(min(inPlace, moved), detail / n) * smoothstep(0.15, 0.40, between / 36.0);
+}
+
+// A new scene (a cut, a flash, a loading screen) or RIFE lost: in most of the picture where there is something to see, B is as
+// far from A, in place or moved, as from itself a few pixels apart. Nothing to push then: the frame shows B.
+groupshared float2 cutSums[256];
+
+[numthreads(16, 16, 1)]
+void CSPredictCut(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex)
+{
+    uint w, h;
+    CutCells.GetDimensions(w, h);
+    float2 sum = 0;
+    for (uint y = id.y; y < h; y += 16) {
+        for (uint x = id.x; x < w; x += 16) {
+            const float2 v = CutCells.Load(int3(x, y, 0));
+            const float seen = smoothstep(0.015, 0.035, v.y);
+            sum += seen * float2(smoothstep(0.55, 0.85, v.x / max(v.y, 1e-3)), 1.0);
+        }
+    }
+    cutSums[index] = sum;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint step = 128; step > 0; step >>= 1) {
+        if (index < step) cutSums[index] += cutSums[index + step];
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (index == 0) LevelOut[uint2(0, 0)] = cutSums[0].y > 50.0 ? cutSums[0].x / cutSums[0].y : 0.0;
 }
 
 [numthreads(8, 8, 1)]
@@ -692,7 +722,9 @@ void CSPredictDraw(uint3 id : SV_DispatchThreadID)
     const float2 p = float2(id.xy) + 0.5;
     const float3 here = ColorB.Load(int3(id.xy, 0)).rgb;
     const float2 fixed = Fixed.Load(int3(id.xy, 0));
-    const float keep = max(max(fixed.x, fixed.y), PanelAt(p));
+    // (A new scene: measured on four 8 s passages, B is explained neither way in up to 70 % of the picture in very fast turns,
+    // and in more than 85 % only at cuts and flashes.)
+    const float keep = max(max(max(fixed.x, fixed.y), PanelAt(p)), smoothstep(0.80, 0.90, Cut.Load(int3(0, 0, 0))));
     float3 c = here;
     [branch] if (keep < 1.0) {
         const float2 scene = SceneMotion(p), front = FrontMotion(p);
