@@ -374,6 +374,92 @@ int PairMain(const wchar_t* dirW)
     return 0;
 }
 
+// fgtest flows <dir> [t=<timestep>] : RIFE's raw output for dir\previous.ppm and dir\next.ppm (shrunk to the
+// work size on the CPU, 2x2 box), written to dir\flows.bin: width, height, padded width, padded height
+// (4 x uint32), then the 4 motion planes and the mask plane as float32. For studying other uses of the
+// motion (extrapolation) outside the app.
+uint16_t FloatToHalf(float f)
+{
+    const uint32_t x = std::bit_cast<uint32_t>(f);
+    const uint32_t sign = (x >> 16) & 0x8000u;
+    int32_t e = static_cast<int32_t>((x >> 23) & 0xFF) - 127 + 15;
+    uint32_t m = x & 0x7FFFFFu;
+    if (e <= 0) return static_cast<uint16_t>(sign); // tiny: 0 (inputs are 0..1)
+    if (e >= 31) return static_cast<uint16_t>(sign | 0x7C00u);
+    uint32_t h = sign | (static_cast<uint32_t>(e) << 10) | (m >> 13);
+    if (m & 0x1000u) ++h; // round half up
+    return static_cast<uint16_t>(h);
+}
+
+float HalfToFloat(uint16_t h)
+{
+    const uint32_t sign = (h & 0x8000u) << 16;
+    const uint32_t e = (h >> 10) & 0x1F, m = h & 0x3FF;
+    if (e == 0) return std::bit_cast<float>(sign) + (m ? std::ldexp(static_cast<float>(m), -24) : 0.0f);
+    if (e == 31) return std::bit_cast<float>(sign | 0x7F800000u | (m << 13));
+    return std::bit_cast<float>(sign | ((e - 15 + 127) << 23) | (m << 13));
+}
+
+int FlowsMain(const wchar_t* dirW, float t)
+{
+    char dir[MAX_PATH];
+    WideCharToMultiByte(CP_UTF8, 0, dirW, -1, dir, MAX_PATH, nullptr, nullptr);
+    const std::string base = std::string(dir) + "\\";
+    std::vector<uint8_t> a, b;
+    int wa = 0, ha = 0, wb = 0, hb = 0;
+    if (!LoadPpm(base + "previous.ppm", a, wa, ha) || !LoadPpm(base + "next.ppm", b, wb, hb) || wa != wb || ha != hb) {
+        std::printf("cannot load previous.ppm / next.ppm\n");
+        return 1;
+    }
+    pv::RifeEngine rife;
+    if (!StartRife(rife)) return 1;
+    uint32_t w = 0, h = 0;
+    rife.WorkSize(static_cast<uint32_t>(wa), static_cast<uint32_t>(ha), w, h);
+    const uint32_t pw = rife.Padded(w), ph = rife.Padded(h);
+    auto shrink = [&](const std::vector<uint8_t>& src, std::vector<uint16_t>& planes) {
+        planes.assign(size_t(pw) * ph * 3, 0);
+        for (uint32_t y = 0; y < h; ++y)
+            for (uint32_t x = 0; x < w; ++x) {
+                // Box over the source pixels this work pixel covers.
+                const int x0 = int(uint64_t(x) * wa / w), x1 = std::max(x0 + 1, int(uint64_t(x + 1) * wa / w));
+                const int y0 = int(uint64_t(y) * ha / h), y1 = std::max(y0 + 1, int(uint64_t(y + 1) * ha / h));
+                float sum[3] = {};
+                for (int yy = y0; yy < y1; ++yy)
+                    for (int xx = x0; xx < x1; ++xx)
+                        for (int c = 0; c < 3; ++c) sum[c] += src[(size_t(yy) * wa + xx) * 4 + c];
+                const float n = float((x1 - x0) * (y1 - y0)) * 255.0f;
+                for (int c = 0; c < 3; ++c) planes[size_t(c) * pw * ph + size_t(y) * pw + x] = FloatToHalf(sum[c] / n);
+            }
+    };
+    pv::RifeEngine::Job job;
+    job.id = 1;
+    job.width = w;
+    job.height = h;
+    job.timestep = t;
+    shrink(a, job.a);
+    shrink(b, job.b);
+    rife.Submit(job);
+    pv::RifeEngine::Result r;
+    if (!rife.Take(1, r, 5000.0) || r.flow.size() != size_t(pw) * ph * 4) {
+        std::printf("pas de resultat RIFE\n");
+        return 1;
+    }
+    FILE* f = nullptr;
+    if (fopen_s(&f, (base + "flows.bin").c_str(), "wb") || !f) return 1;
+    const uint32_t head[4] = {w, h, pw, ph};
+    std::fwrite(head, sizeof head, 1, f);
+    std::vector<float> plane(size_t(pw) * ph);
+    for (int p = 0; p < 5; ++p) {
+        const uint16_t* src = p < 4 ? r.flow.data() + size_t(p) * pw * ph : r.mask.data();
+        for (size_t i = 0; i < plane.size(); ++i) plane[i] = HalfToFloat(src[i]);
+        std::fwrite(plane.data(), sizeof(float), plane.size(), f);
+    }
+    std::fclose(f);
+    std::printf("flows.bin ecrit : %ux%u (planes %ux%u), t=%.2f, %.1f ms, %zu valeur(s) invalide(s)\n", w, h, pw, ph, t, r.ms,
+        r.invalid);
+    return 0;
+}
+
 // fgtest cadence: the detection of the game's pace (pv::Cadence) against simulated games, seen frame by
 // frame as a 60 Hz capture card sends them. No GPU. Returns 1 when one of them is not as expected.
 // The detection of PassView 1.3.4 and before runs on the same games, for comparison.
@@ -1424,6 +1510,7 @@ int wmain(int argc, wchar_t** argv)
         else if (a.rfind("fastShift=", 0) == 0) g_fastShift = static_cast<float>(std::atof(a.c_str() + 10));
         else if (a.rfind("mix=", 0) == 0) g_benchMix = std::atoi(a.c_str() + 4);
     }
+    if (argc >= 3 && !wcscmp(argv[1], L"flows")) return FlowsMain(argv[2], argc >= 4 && !wcsncmp(argv[3], L"t=", 2) ? static_cast<float>(_wtof(argv[3] + 2)) : 1.0f);
     if (argc >= 3 && !wcscmp(argv[1], L"pair")) return PairMain(argv[2]);
     if (argc >= 3 && !wcscmp(argv[1], L"cadence")) return CadenceReplay(argv[2]);
     if (argc >= 2 && !wcscmp(argv[1], L"cadence")) return CadenceMain();
