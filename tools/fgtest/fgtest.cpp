@@ -296,7 +296,7 @@ bool LoadPpm(const std::string& path, std::vector<uint8_t>& rgba, int& w, int& h
 
 // model=<dir> pad=<32|64|128> work=<largest work width>: which network and work size RIFE uses.
 std::string g_modelDir;
-uint32_t g_pad = 32, g_work = 960;
+uint32_t g_pad = 32, g_work = 960; // (the prediction tests: 640, as the app)
 std::string g_outName = "generated.ppm"; // pair mode: out=<file name>
 float g_fastShift = 125.0f;              // fastShift=<work px> (FrameGen::Tuning::fastWorkShift; 0 = always half, 1e9 = never)
 
@@ -674,6 +674,134 @@ std::vector<uint8_t> ShowFrame(Gpu& gpu, pv::FrameGen& fg, const std::vector<uin
     return shown;
 }
 
+bool LoadJpeg(const std::string& path, std::vector<uint8_t>& rgba, int& w, int& h)
+{
+    FILE* f = nullptr;
+    if (fopen_s(&f, path.c_str(), "rb") || !f) return false;
+    std::vector<uint8_t> data;
+    uint8_t part[65536];
+    for (size_t n; (n = std::fread(part, 1, sizeof part, f)) > 0;) data.insert(data.end(), part, part + n);
+    std::fclose(f);
+    tjhandle tj = tj3Init(TJINIT_DECOMPRESS);
+    bool ok = tj && tj3DecompressHeader(tj, data.data(), data.size()) == 0;
+    if (ok) {
+        w = tj3Get(tj, TJPARAM_JPEGWIDTH);
+        h = tj3Get(tj, TJPARAM_JPEGHEIGHT);
+        rgba.resize(size_t(w) * h * 4);
+        ok = tj3Decompress8(tj, data.data(), data.size(), rgba.data(), 0, TJPF_RGBA) == 0;
+    }
+    tj3Destroy(tj);
+    return ok;
+}
+
+void SaveJpeg(const std::string& path, const std::vector<uint8_t>& rgba)
+{
+    tjhandle tj = tj3Init(TJINIT_COMPRESS);
+    unsigned char* data = nullptr;
+    size_t size = 0;
+    FILE* f = nullptr;
+    if (tj && tj3Set(tj, TJPARAM_QUALITY, 97) == 0 && tj3Set(tj, TJPARAM_SUBSAMP, TJSAMP_444) == 0 &&
+        tj3Compress8(tj, rgba.data(), W, 0, H, TJPF_RGBA, &data, &size) == 0 && !fopen_s(&f, path.c_str(), "wb") && f) {
+        std::fwrite(data, 1, size, f);
+        std::fclose(f);
+    }
+    tj3Free(data);
+    tj3Destroy(tj);
+}
+
+// A small texture's bytes, added to a file: width, height, bytes per pixel (int32), then the pixels.
+void DumpTexture(Gpu& gpu, ID3D11ShaderResourceView* srv, FILE* f)
+{
+    ComPtr<ID3D11Resource> res;
+    ComPtr<ID3D11Texture2D> tex, staging;
+    if (!srv || !f) return;
+    srv->GetResource(&res);
+    res.As(&tex);
+    D3D11_TEXTURE2D_DESC td{};
+    tex->GetDesc(&td);
+    td.BindFlags = 0;
+    td.Usage = D3D11_USAGE_STAGING;
+    td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (FAILED(gpu.dev->CreateTexture2D(&td, nullptr, &staging))) return;
+    gpu.ctx->CopyResource(staging.Get(), tex.Get());
+    if (FAILED(gpu.ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m))) return;
+    const int size = td.Format == DXGI_FORMAT_R8_UNORM ? 1 : td.Format == DXGI_FORMAT_R16G16_FLOAT ? 4 : 8;
+    const int head[3] = {int(td.Width), int(td.Height), size};
+    std::fwrite(head, 4, 3, f);
+    for (UINT y = 0; y < td.Height; ++y) std::fwrite(static_cast<const uint8_t*>(m.pData) + size_t(y) * m.RowPitch, size, td.Width, f);
+    gpu.ctx->Unmap(staging.Get(), 0);
+}
+
+// fgtest play <dir> jpeg=1 from=<n> count=<n> out=<dir>: the same on a recording of a card at 60 images/s, its frames as they
+// came (dir\\f00000.jpg, f00001.jpg...: PassView --dump-jpeg makes them). Writes what was drawn for frame n to oNNNNN.jpg.
+// truth=1: dir holds a game at 60 images/s. One picture in two is played, each sent twice, and the others tell how good
+// the predictions are.
+int g_from = 0, g_count = 100000;
+bool g_truth = false;
+int PlayCardMain(const std::string& dir, const std::string& out)
+{
+    const auto name = [](const std::string& d, char kind, int i) { return std::format("{}\\{}{:05}.jpg", d, kind, i); };
+    std::vector<uint8_t> pic;
+    if (!LoadJpeg(name(dir, 'f', g_from), pic, W, H)) return 1;
+    Gpu gpu;
+    pv::FrameGen fg;
+    pv::RifeEngine rife;
+    if (!gpu.Init() || !fg.Init(gpu.dev.Get(), gpu.ctx.Get()) || !StartRife(rife)) return 1;
+    fg.SetRife(&rife);
+    fg.SetCompressedSource(true);
+    fg.SetPredict(true);
+    fg.SetDeferredStore(true);
+    fg.SetPacedByDisplay(true);
+    int drawn = 0, w = 0, h = 0;
+    FILE *motion = nullptr, *display = nullptr;
+    fopen_s(&display, (out + "\\display.bin").c_str(), "wb");
+    fopen_s(&motion, (out + "\\motion.bin").c_str(), "wb");
+    double sumP = 0, sumHeld = 0;
+    int worse = 0;
+    for (int i = g_from; i < g_from + g_count && LoadJpeg(name(dir, 'f', g_truth ? i & ~1 : i), pic, w, h) && w == W && h == H; ++i) {
+        pv::FrameTiming t;
+        t.seq = uint64_t(i) + 100;
+        t.tArrival = int64_t(t.seq);
+        pv::FrameGen::Output o;
+        const auto shown = ShowFrame(gpu, fg, pic, Signature(pic), t, o);
+        if (!o.generated) continue;
+        SaveJpeg(name(out, 'o', i), shown);
+        ++drawn;
+        if (std::vector<uint8_t> truth; g_truth && LoadJpeg(name(dir, 'f', i), truth, w, h)) {
+            const double p = Psnr(shown, truth), held = Psnr(pic, truth);
+            sumP += p;
+            sumHeld += held;
+            worse += p < held - 0.1;
+        }
+        // What the layers made of it: the frame, the share, the grid's size, the scenery's motion (4 floats per cell).
+        const pv::SceneLayers& l = fg.PredictorForTest().Layers();
+        const float head[4] = {float(i), l.Share(), float(l.Cols()), float(l.Rows())};
+        if (motion) {
+            std::fwrite(head, 4, 4, motion);
+            std::fwrite(l.Scene().data(), 4, l.Scene().size(), motion);
+            std::fwrite(l.Front().data(), 4, l.Front().size(), motion);
+            DumpTexture(gpu, fg.PredictorForTest().DisplayForTest(), display);
+            if (g_layers) { // layers=1: what stays in place to the pixel, as a picture of its own
+                FILE* x = nullptr;
+                if (!fopen_s(&x, std::format("{}\\x{:05}.bin", out, i).c_str(), "wb")) {
+                    DumpTexture(gpu, fg.PredictorForTest().FixedForTest(), x);
+                    DumpTexture(gpu, fg.PredictorForTest().PanelsForTest(), x);
+                    std::fclose(x);
+                }
+            }
+        }
+    }
+    if (motion) std::fclose(motion);
+    if (display) std::fclose(display);
+    if (g_truth && drawn)
+        std::printf("prediction %.3f dB, image tenue %.3f dB, moins bonne que tenue %d fois\n", sumP / drawn, sumHeld / drawn, worse);
+    std::printf("%d images dessinees, RIFE en retard ou refuse %llu, mouvement bien devine %.0f %%\n", drawn,
+        static_cast<unsigned long long>(fg.RifeLate()),
+        fg.PredictMoved() > 0 ? 100.0 * (1.0 - fg.PredictMissed() / fg.PredictMoved()) : 0.0);
+    return drawn ? 0 : 1;
+}
+
 // fgtest play <dir>: "Fluidité : Prédiction" with the real RIFE on a run of real game pictures at 30 images/s, each sent
 // twice: dir\\p00.ppm, p01.ppm... They are played backwards first (generation takes a few pictures to start), then
 // forwards: writes each prediction to o01.ppm, o02.ppm... and compares it with t01.ppm... (the true pictures at that moment).
@@ -794,6 +922,10 @@ int PredictSeqMain(const wchar_t* bgPath, bool paced)
             if (f == 1 && k >= 6 && game[k].frames == 2 && std::string(game[k].what) == "regulier") {
                 check(out.generated, where + " : pas de prediction");
                 const double p = Psnr(shown, half), h = Psnr(pic, half);
+                if (k == size_t(g_saveK)) { // savek=N: that prediction and the truth, for a look
+                    SavePpm(g_outName + "_prediction.ppm", shown);
+                    SavePpm(g_outName + "_truth.ppm", half);
+                }
                 sumP += p;
                 sumH += h;
                 ++nP;
@@ -1949,6 +2081,7 @@ int wmain(int argc, wchar_t** argv)
     if (argc >= 7 && !wcscmp(argv[1], L"deblock")) return DeblockMain(argc, argv);
     if (argc >= 4 && !wcscmp(argv[1], L"jpeg")) return JpegMain(argc, argv);
     if (argc >= 3 && !wcscmp(argv[1], L"jpeggpu")) return JpegGpuMain(argc, argv);
+    if (argc >= 2 && (!wcsncmp(argv[1], L"predict", 7) || !wcscmp(argv[1], L"play"))) g_work = 640;
     for (int i = 2; i < argc; ++i) { // network options, both modes
         char v[MAX_PATH];
         WideCharToMultiByte(CP_UTF8, 0, argv[i], -1, v, MAX_PATH, nullptr, nullptr);
@@ -1961,11 +2094,20 @@ int wmain(int argc, wchar_t** argv)
         else if (a.rfind("mix=", 0) == 0) g_benchMix = std::atoi(a.c_str() + 4);
         else if (a == "layers=1") g_layers = true;
         else if (a.rfind("step=", 0) == 0) g_step = static_cast<float>(std::atof(a.c_str() + 5));
+        else if (a == "truth=1") g_truth = true;
+        else if (a.rfind("savek=", 0) == 0) g_saveK = std::atoi(a.c_str() + 6);
+        else if (a.rfind("from=", 0) == 0) g_from = std::atoi(a.c_str() + 5);
+        else if (a.rfind("count=", 0) == 0) g_count = std::atoi(a.c_str() + 6);
     }
     if (argc >= 3 && !wcscmp(argv[1], L"predict")) return PredictMain(argc, argv);
     if (argc >= 2 && !wcscmp(argv[1], L"doubles")) return DoublesMain();
     if (argc >= 3 && !wcscmp(argv[1], L"layers")) return LayersMain(argv[2]);
     if (argc >= 3 && !wcscmp(argv[1], L"predictor")) return PredictorMain(argv[2], argc >= 4 && !wcscmp(argv[3], L"warp=1"));
+    if (argc >= 4 && !wcscmp(argv[1], L"play") && !wcscmp(argv[3], L"jpeg=1")) {
+        char dir[MAX_PATH];
+        WideCharToMultiByte(CP_UTF8, 0, argv[2], -1, dir, MAX_PATH, nullptr, nullptr);
+        return PlayCardMain(dir, g_outName == "generated.ppm" ? dir : g_outName);
+    }
     if (argc >= 3 && !wcscmp(argv[1], L"play")) return PlayMain(argv[2]);
     if (argc >= 3 && !wcscmp(argv[1], L"predictseq")) return PredictSeqMain(argv[2], argc < 4 || wcscmp(argv[3], L"paced=0"));
     if (argc >= 3 && !wcscmp(argv[1], L"flows")) return FlowsMain(argv[2], argc >= 4 && !wcsncmp(argv[3], L"t=", 2) ? static_cast<float>(_wtof(argv[3] + 2)) : 1.0f);
