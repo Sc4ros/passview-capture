@@ -110,7 +110,7 @@ private:
 
     RifeEngine rife_; // before frameGen_: FrameGen only points to it
     FrameGen frameGen_;
-    bool precisionFallback_ = false;        // Haute asked, Normale used for a while: the GPU did not keep up
+    int precisionDrop_ = 0;                 // steps below the asked precision for a while: the GPU did not keep up
     uint64_t precisionFrom_ = 0;            // RIFE pairs (made + late) when the current watch window began
     uint64_t precisionLateFrom_ = 0;        // ...and the late ones among them
     int64_t precisionRetryQpc_ = 0;         // when Haute gets another chance after a fallback

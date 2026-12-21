@@ -80,6 +80,7 @@ public:
     // Largest width RIFE works at: the picture is shrunk to it (same aspect ratio). FrameGen picks
     // the new size up on its next picture.
     void SetMaxWorkWidth(uint32_t width) { maxWidth_ = std::max(64u, width); }
+    uint32_t MaxWorkWidth() const { return maxWidth_; }
     void WorkSize(uint32_t width, uint32_t height, uint32_t& w, uint32_t& h) const;
     // Plane size for a work size: rounded up to the model's padding (a multiple of 32).
     uint32_t Padded(uint32_t size) const

@@ -1124,7 +1124,7 @@ void UiLayer::DrawSmoothTab(const UiFrameInput& in, UiActions& out, float w)
                 out.precisionChanged = out.settingsChanged = true;
             }
             if (in.precisionFallback)
-                StateLine("Carte graphique très occupée : Normale en attendant, la Haute reviendra toute seule.", color::Warn,
+                StateLine("Carte graphique très occupée : précision allégée en attendant, elle reviendra toute seule.", color::Warn,
                     false, inner);
         }
 

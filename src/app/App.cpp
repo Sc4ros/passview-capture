@@ -502,7 +502,7 @@ void App::ApplyUiActions(const ui::UiActions& a)
     if (a.volumeChanged) ApplyVolume();
     if (a.frameGenToggled) SetFrameGen(settings_.frameGen);
     if (a.precisionChanged) {
-        precisionFallback_ = false; // the user asks again: Haute gets another chance
+        precisionDrop_ = 0; // the user asks again: the precision asked gets another chance
         precisionRetryMs_ = 0;
         ApplyPrecision();
     }
@@ -573,16 +573,20 @@ void App::UpdateRife()
 }
 
 namespace {
-constexpr uint32_t kNormalWidth = 960;  // RIFE's work width: 960x540 for a 1080p picture
-constexpr uint32_t kHighWidth = 1088;   // 1088x612: ~1.3x the pixels; 1280 measured too slow (21 ms)
+// RIFE's work width: Haute 1088x612 for a 1080p picture (~1.3x the pixels of Normale; 1280 measured too slow, 21 ms),
+// Normale 960x540; then, while the GPU does not keep up (another program uses it: a recording, a browser), lighter
+// ones: a picture computed with less precision is better than one late, which shows as a hitch. (RX 9060 XT: 15, 11,
+// 8 and 6.7 ms.)
+constexpr uint32_t kWidths[] = {1088, 960, 800, 640};
+constexpr int kLightest = 3;
 // "Fluidité : Prédiction": RIFE must be done before the next capture frame (~17 ms after the picture arrived,
 // about 5 of which go to getting the picture to it). 640x360: 6.7 ms on an RX 9060 XT (960x540: 10.8 ms,
 // 95 % under 15.8), and the same predictions within 0.1 dB.
 constexpr uint32_t kPredictWidth = 640;
 constexpr uint64_t kWatchSkip = 30;     // pairs ignored after a change (the first runs at a new size are slower)
 constexpr uint64_t kWatchPairs = 150;   // watch window: 5 s of a 30 images/s game
-constexpr uint64_t kWatchMaxLate = 8;   // more late in-betweens than this in a window (> 5 %): back to Normale...
-constexpr double kRetryFirstMs = 60000.0;  // ...for a minute, then Haute is tried again...
+constexpr uint64_t kWatchMaxLate = 8;   // more late in-betweens than this in a window (> 5 %): one step lighter...
+constexpr double kRetryFirstMs = 60000.0;  // ...for a minute, then one step back up...
 constexpr double kRetryMaxMs = 600000.0;   // ...and twice as long each time it fails again (10 min at most)
 constexpr int kGoodWindows = 4;            // this many good windows in a row (20 s): the GPU does keep up
 } // namespace
@@ -594,21 +598,22 @@ void App::ApplyPrecision()
         log::Info("Images générées: prédiction, RIFE travaille en {} de large", kPredictWidth);
         return;
     }
-    const bool high = settings_.frameGenHighPrecision && !precisionFallback_;
-    rife_.SetMaxWorkWidth(high ? kHighWidth : kNormalWidth);
+    const int asked = settings_.frameGenHighPrecision ? 0 : 1;
+    const int used = std::min(asked + precisionDrop_, kLightest);
+    rife_.SetMaxWorkWidth(kWidths[used]);
     precisionFrom_ = frameGen_.RifeFrames() + frameGen_.RifeLate() + kWatchSkip;
     precisionLateFrom_ = 0; // taken when the window really begins
-    log::Info("Images générées: précision du mouvement {}{}", high ? "haute" : "normale",
-        settings_.frameGenHighPrecision && !high ? " (haute demandée, la carte graphique était trop occupée)" : "");
+    log::Info("Images générées: précision du mouvement {} ({} de large){}", used == 0 ? "haute" : used == 1 ? "normale" : "allégée",
+        kWidths[used], used > asked ? ", la carte graphique était trop occupée" : "");
 }
 
 void App::WatchPrecision()
 {
-    if (!settings_.frameGenHighPrecision || settings_.frameGenPredict) return;
-    if (precisionFallback_) {
+    if (settings_.frameGenPredict) return;
+    if (precisionDrop_ > 0 && time::Now() >= precisionRetryQpc_) {
         // Something else was using the GPU (a recording starting, another program): it may be over.
-        if (time::Now() < precisionRetryQpc_) return;
-        precisionFallback_ = false;
+        --precisionDrop_;
+        precisionRetryQpc_ = time::Now() + time::FromMs(precisionRetryMs_);
         ApplyPrecision();
         return;
     }
@@ -618,16 +623,21 @@ void App::WatchPrecision()
     if (precisionLateFrom_ == 0) precisionLateFrom_ = late + 1; // window begins (+1: 0 means "not yet")
     const uint64_t lateInWindow = late - (precisionLateFrom_ - 1);
     if (lateInWindow > kWatchMaxLate) {
-        log::Warn("Images générées: {} images calculées en retard sur {} en précision haute", lateInWindow,
-            pairs - precisionFrom_);
+        const int asked = settings_.frameGenHighPrecision ? 0 : 1;
+        if (asked + precisionDrop_ >= kLightest) { // nothing lighter: watch the next window
+            precisionFrom_ = pairs;
+            precisionLateFrom_ = late + 1;
+            return;
+        }
+        log::Warn("Images générées: {} images calculées en retard sur {}", lateInWindow, pairs - precisionFrom_);
         const bool first = precisionRetryMs_ == 0;
         precisionRetryMs_ = first ? kRetryFirstMs : std::min(precisionRetryMs_ * 2.0, kRetryMaxMs);
         precisionRetryQpc_ = time::Now() + time::FromMs(precisionRetryMs_);
         precisionGoodWindows_ = 0;
-        precisionFallback_ = true;
+        ++precisionDrop_;
         ApplyPrecision();
         if (first)
-            ui_.ShowToast("Carte graphique très occupée : précision Normale, la Haute reviendra toute seule", ICON_FILM, 4.0f);
+            ui_.ShowToast("Carte graphique très occupée : précision allégée, elle reviendra toute seule", ICON_FILM, 4.0f);
         return;
     }
     if (pairs - precisionFrom_ >= kWatchPairs) { // a good window: watch the next one
@@ -668,7 +678,10 @@ void App::LogMinute(const PipelineStatus& status)
                             "{} image(s) restée(s) une fois de plus à l'écran (à-coups), RIFE {:.1f} ms par image en {}{}",
             100.0 * double(m.fgActive - o.fgActive) / double(m.fgFrames - o.fgFrames), m.starts - o.starts, m.generated - o.generated,
             late, pairs ? 100.0 * double(late) / double(pairs) : 0.0, m.held - o.held, rife_.AverageMs(),
-            settings_.frameGenPredict ? "prédiction" : settings_.frameGenHighPrecision && !precisionFallback_ ? "Haute" : "Normale",
+            settings_.frameGenPredict                                  ? "prédiction"
+            : (settings_.frameGenHighPrecision ? 0 : 1) + precisionDrop_ == 0 ? "Haute"
+            : (settings_.frameGenHighPrecision ? 0 : 1) + precisionDrop_ == 1 ? "Normale"
+                                                                             : "allégée",
             settings_.frameGenSmooth && !settings_.frameGenPredict ? ", fluidité max" : "");
         if (settings_.frameGenPredict && m.moved > o.moved)
             line += std::format(", {:.0f} % du mouvement du jeu bien deviné",
@@ -1058,7 +1071,7 @@ void App::Tick(bool force)
     in.cardAt30 = streaming && status.mode.Fps() > 1.0 && status.mode.Fps() < kDoubleBelowFps;
     in.rifeState = in.overlay.rifeState;
     if (settings_.frameGen) in.rifeInfo = rife_.Description();
-    in.precisionFallback = settings_.frameGenHighPrecision && precisionFallback_;
+    in.precisionFallback = precisionDrop_ > 0;
     in.jpegCleaned = renderer_.JpegCleanupUsed();
     const CameraStatus camStatus = camera_.Status();
     const AudioStatus audioStatus = audio_.Status();
@@ -1171,8 +1184,9 @@ void App::LogSummary()
         log::Info("Images générées    : {} | dont RIFE: {} | RIFE en retard: {} | RIFE: {:.1f} ms par image | précision {} | "
                   "fluidité {} | {} image(s) restée(s) une fois de plus à l'écran (à-coups)",
             frameGen_.Generated(), frameGen_.RifeFrames(), frameGen_.RifeLate(), rife_.AverageMs(),
-            settings_.frameGenPredict ? "640 (prédiction)" : !settings_.frameGenHighPrecision ? "normale"
-            : precisionFallback_ ? "haute -> normale" : "haute",
+            settings_.frameGenPredict ? "640 (prédiction)"
+                                      : std::format("{}{}", settings_.frameGenHighPrecision ? "haute" : "normale",
+                                            precisionDrop_ > 0 ? std::format(" -> {} de large", rife_.MaxWorkWidth()) : ""),
             settings_.frameGenPredict ? "prédiction" : settings_.frameGenSmooth ? "max" : "normale", frameGen_.Held());
     if (settings_.frameGen && settings_.frameGenPredict && frameGen_.PredictMoved() > 0)
         log::Info("Prédiction         : {:.0f} % du mouvement du jeu bien deviné | préparée en : {}",
